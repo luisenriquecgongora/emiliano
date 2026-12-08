@@ -276,6 +276,20 @@ export default function ModesGalleryModal({
                           </span>
                         ))}
                       </div>
+
+                      {/* Paired Companion App Notification */}
+                      {m.id === 'job_hunter' && (
+                        <div className="mt-3 p-2 rounded-lg bg-emerald-950/40 border border-emerald-800/60 flex items-center justify-between text-[10px]">
+                          <div className="flex items-center space-x-1.5 text-emerald-300">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                            <span className="font-semibold">Paired App:</span>
+                            <span className="text-slate-300">Emiliano Job Hunter</span>
+                          </div>
+                          <span className="font-mono text-[9px] text-emerald-400 bg-emerald-900/60 px-1.5 py-0.5 rounded border border-emerald-800/80">
+                            :8766 Standalone
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {/* Bottom Action Footer */}

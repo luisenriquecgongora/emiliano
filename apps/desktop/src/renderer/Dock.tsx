@@ -46,6 +46,7 @@ import {
   Palette,
   PanelLeft,
   PanelLeftClose,
+  PawPrint,
   Pin,
   PinOff,
   Play,
@@ -83,6 +84,7 @@ import { ParsedMessageContent } from './Artifacts';
 import ExecutionFluxModal from './ExecutionFluxModal';
 import ModesGalleryModal from './ModesGalleryModal';
 import ModelsGalleryModal from './ModelsGalleryModal';
+import PetsGalleryView, { renderPetAvatar } from './PetsGalleryView';
 import {
   CHAT_WS_URL,
   ENGINE_HTTP_URL,
@@ -99,12 +101,14 @@ import {
   ModelProvider,
   ModelRecommendations,
   PermissionRequest,
+  PetItem,
   ProjectItem,
   SPECIALIST_MODES,
   SpecialistModeDef,
   ArtifactItem,
   projectsApi,
   artifactsApi,
+  petsApi,
   ServiceConnection,
   ServiceVenue,
   SkillItem,
@@ -161,9 +165,13 @@ export default function Dock() {
   const [metrics, setMetrics] = useState<ContextMetrics | null>(null);
   const [compacting, setCompacting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [permission, setPermission] = useState<PermissionRequest | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [sidebarTab, setSidebarTab] = useState<'chats' | 'projects' | 'artifacts' | 'skills' | 'connects'>('chats');
+  const [sidebarTab, setSidebarTab] = useState<'chats' | 'pets' | 'projects' | 'artifacts' | 'skills' | 'connects'>('chats');
+  const [pets, setPets] = useState<PetItem[]>([]);
+  const [loadingPets, setLoadingPets] = useState(false);
+  const [activePetId, setActivePetId] = useState<string | null>(null);
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [loadingSkills, setLoadingSkills] = useState(false);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
@@ -285,12 +293,30 @@ export default function Dock() {
     }
   }, []);
 
+  const refreshPets = useCallback(async () => {
+    setLoadingPets(true);
+    try {
+      const list = await petsApi.list();
+      setPets(list);
+    } catch (e) {
+      console.error('Failed to load pets:', e);
+    } finally {
+      setLoadingPets(false);
+    }
+  }, []);
+
+  const activePet = useMemo(
+    () => pets.find((p) => p.id === activePetId) || null,
+    [pets, activePetId]
+  );
+
   useEffect(() => {
     refreshSkills();
     refreshChats();
     refreshProjects();
     refreshArtifacts();
-  }, [refreshSkills, refreshChats, refreshProjects, refreshArtifacts]);
+    refreshPets();
+  }, [refreshSkills, refreshChats, refreshProjects, refreshArtifacts, refreshPets]);
 
   const toggleSidebar = useCallback(async () => {
     setSidebarOpen((prev) => {
@@ -561,6 +587,9 @@ export default function Dock() {
         case 'permission_closed':
           setPermission((p) => (p?.request_id === event.request_id ? null : p));
           break;
+        case 'notice':
+          setNotice(event.message);
+          break;
         case 'done':
           setPermission(null);
           updatePending((m) => ({
@@ -594,7 +623,12 @@ export default function Dock() {
           break;
       }
     },
-    refreshChats,
+    useCallback(() => {
+      refreshChats();
+      refreshProjects();
+      refreshArtifacts();
+      refreshSkills();
+    }, [refreshChats, refreshProjects, refreshArtifacts, refreshSkills]),
     CHAT_WS_URL,
     () => {
       setBusy(false);
@@ -612,11 +646,14 @@ export default function Dock() {
   const openChat = async (id: string) => {
     setError(null);
     setActiveId(id);
+    setSidebarTab('chats');
     if (currentWidth < 480) {
       setSidebarOpen(false);
     }
     try {
-      setMessages((await chatsApi.get(id)).messages);
+      const detail = await chatsApi.get(id);
+      setMessages(detail.messages);
+      setActivePetId(detail.pet_id || null);
       refreshMetrics(id);
     } catch (e) {
       setError(String(e));
@@ -638,6 +675,7 @@ export default function Dock() {
 
   const clearConversation = () => {
     setActiveId(null);
+    setActivePetId(null);
     setMessages([]);
     setMetrics(null);
     setError(null);
@@ -648,8 +686,41 @@ export default function Dock() {
 
   const newChat = () => {
     clearConversation();
+    setSidebarTab('chats');
     if (currentWidth < 480) {
       setSidebarOpen(false);
+    }
+  };
+
+  const handleStartPetChat = (pet: PetItem, starterPrompt?: string, preferredModel?: ModelChoice) => {
+    setActiveId(null);
+    setMessages([]);
+    setMetrics(null);
+    setError(null);
+    setBusy(false);
+    setMode('auto');
+    setActivePetId(pet.id);
+    setSidebarTab('chats');
+    if (preferredModel) {
+      setModel(preferredModel);
+    } else if (pet.readiness?.best_model && !pet.readiness.best_model.needs_pull) {
+      setModel({
+        provider: pet.readiness.best_model.provider,
+        model: pet.readiness.best_model.model,
+      });
+    }
+    setDraft(starterPrompt || '');
+    if (currentWidth < 480) {
+      setSidebarOpen(false);
+    }
+  };
+
+  const handleApprovePet = async (petId: string) => {
+    try {
+      await petsApi.approve(petId);
+      await refreshPets();
+    } catch (e) {
+      setError(String(e));
     }
   };
 
@@ -698,15 +769,22 @@ export default function Dock() {
     setBusy(true);
     setDraft('');
     try {
-      // A chat is created on its first message, associated with the active project if set
-      const chatId = activeId ?? (await chatsApi.create(undefined, activeProjectId || undefined)).id;
+      // A chat is created on its first message, associated with the active project and/or pet if set
+      const chatId = activeId ?? (await chatsApi.create(undefined, activeProjectId || undefined, activePetId || undefined)).id;
       setActiveId(chatId);
       setMessages((prev) => [
         ...prev,
         { id: `user-${Date.now()}`, role: 'user', content },
         { id: PENDING_ID, role: 'assistant', content: '', pending: true },
       ]);
-      ws.send(JSON.stringify({ type: 'send', chat_id: chatId, content, mode, ...(model.provider ? model : {}) }));
+      ws.send(JSON.stringify({
+        type: 'send',
+        chat_id: chatId,
+        content,
+        mode,
+        ...(activePetId ? { pet_id: activePetId } : {}),
+        ...(model.provider ? model : {}),
+      }));
     } catch (e) {
       setError(String(e));
       setBusy(false);
@@ -949,14 +1027,21 @@ export default function Dock() {
     setBusy(true);
     setDraft('');
     try {
-      const chatId = activeId ?? (await chatsApi.create()).id;
+      const chatId = activeId ?? (await chatsApi.create(undefined, activeProjectId || undefined, activePetId || undefined)).id;
       setActiveId(chatId);
       setMessages((prev) => [
         ...prev,
         { id: `user-${Date.now()}`, role: 'user', content: promptText },
         { id: PENDING_ID, role: 'assistant', content: '', pending: true },
       ]);
-      ws.send(JSON.stringify({ type: 'send', chat_id: chatId, content: promptText, mode, ...(model.provider ? model : {}) }));
+      ws.send(JSON.stringify({
+        type: 'send',
+        chat_id: chatId,
+        content: promptText,
+        mode,
+        ...(activePetId ? { pet_id: activePetId } : {}),
+        ...(model.provider ? model : {}),
+      }));
     } catch (e) {
       setError(String(e));
       setBusy(false);
@@ -1071,14 +1156,26 @@ export default function Dock() {
                 {projects.find((p) => p.id === activeProjectId)?.name || activeProjectId}
               </span>
             </div>
-            <button
-              onClick={() => setActiveProjectId(null)}
-              title="Detach project and return to General Scope"
-              className="px-1.5 py-0.5 rounded bg-indigo-900/60 hover:bg-indigo-800 text-[10px] text-indigo-200 flex items-center space-x-1 cursor-pointer"
-            >
-              <span>General</span>
-              <X className="w-3 h-3 ml-0.5" />
-            </button>
+            <div className="flex items-center space-x-1 shrink-0 ml-2">
+              {(activeProjectId === 'ai-job-search' || activeProjectId?.includes('job')) && (
+                <button
+                  onClick={() => coworkApi.launchJobHunter()}
+                  title="Open Job Hunter Opportunity Radar & Pipeline CRM"
+                  className="px-2 py-0.5 rounded bg-emerald-700/80 hover:bg-emerald-600 text-[10px] text-white font-medium flex items-center space-x-1 cursor-pointer shadow-xs transition"
+                >
+                  <Crosshair className="w-3 h-3 mr-0.5 animate-pulse" />
+                  <span>Radar CRM</span>
+                </button>
+              )}
+              <button
+                onClick={() => setActiveProjectId(null)}
+                title="Detach project and return to General Scope"
+                className="px-1.5 py-0.5 rounded bg-indigo-900/60 hover:bg-indigo-800 text-[10px] text-indigo-200 flex items-center space-x-1 cursor-pointer"
+              >
+                <span>General</span>
+                <X className="w-3 h-3 ml-0.5" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -1210,6 +1307,8 @@ export default function Dock() {
             onDeleteAllChats={deleteAllChats}
             onOpenModesGallery={() => setShowModesGallery(true)}
             onOpenModels={() => setShowModels(true)}
+            pets={pets}
+            onRefreshPets={refreshPets}
           />
         )}
 
@@ -1430,11 +1529,76 @@ export default function Dock() {
               onDeleteAllChats={deleteAllChats}
               onOpenModesGallery={() => setShowModesGallery(true)}
               onOpenModels={() => setShowModels(true)}
+              pets={pets}
+              onRefreshPets={refreshPets}
             />
           )}
 
           <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden pl-1">
-            {messages.length === 0 ? (
+            {sidebarTab === 'pets' ? (
+              <PetsGalleryView
+                pets={pets}
+                loading={loadingPets}
+                activePetId={activePetId}
+                onRefresh={refreshPets}
+                onStartChat={handleStartPetChat}
+                onApprovePet={handleApprovePet}
+                onOpenModels={() => {
+                  refreshModels();
+                  setShowModels(true);
+                }}
+                onBackToChats={() => setSidebarTab('chats')}
+              />
+            ) : (
+              <>
+                {activePet && (
+                  <div className="mx-3 mt-1 mb-1.5 px-3 py-2 rounded-xl bg-slate-900/90 border border-violet-500/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="p-1.5 rounded-lg bg-violet-500/15 text-violet-300 border border-violet-500/30 shrink-0">
+                        {renderPetAvatar(activePet.avatar, 'w-3.5 h-3.5')}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-100 truncate">{activePet.name}</div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {activePet.skills.length} skills · {activePet.mcp_servers.length} scoped MCPs
+                          {activePet.readiness?.best_model ? ` · Rec: ${activePet.readiness.best_model.model}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setSidebarTab('pets')}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] cursor-pointer"
+                      >
+                        Switch Pet
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActivePetId(null)}
+                        title="Return to general coworker"
+                        className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {activePet && messages.length === 0 && activePet.starters.length > 0 && (
+                  <div className="mx-3 mb-2 flex flex-wrap gap-1.5 shrink-0">
+                    {activePet.starters.map((st, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setDraft(st.prompt)}
+                        className="px-2.5 py-1 rounded-full bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 hover:border-cyan-500/60 text-[11px] text-cyan-200 cursor-pointer transition-colors"
+                      >
+                        ✨ {st.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {messages.length === 0 ? (
               /* Claude-style centered Welcome & Hero Canvas */
               <div className="flex-1 flex flex-col items-center justify-center px-4 max-w-xl mx-auto w-full select-none">
                 <div className="mb-4 flex items-center space-x-2">
@@ -1527,6 +1691,15 @@ export default function Dock() {
                   <div ref={endRef} />
                 </div>
 
+                {notice && (
+                  <div className="mt-2 text-[11px] text-amber-200 bg-amber-950/60 border border-amber-800/60 rounded-lg px-2 py-1 flex justify-between items-start gap-2">
+                    <span className="whitespace-pre-wrap">{notice}</span>
+                    <button onClick={() => setNotice(null)} className="ml-2 text-amber-400 hover:text-white shrink-0">
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+
                 {error && (
                   <div className="mt-2 text-[11px] text-rose-300 bg-rose-950/60 border border-rose-800/60 rounded-lg px-2 py-1 flex justify-between">
                     <span className="truncate">{error}</span>
@@ -1565,6 +1738,8 @@ export default function Dock() {
                   onSend={send}
                   onStop={stop}
                 />
+              </>
+            )}
               </>
             )}
           </div>
@@ -2118,8 +2293,8 @@ function FixedSidebar(props: {
   chats: ChatSummary[];
   activeId: string | null;
   busy: boolean;
-  activeTab: 'chats' | 'projects' | 'artifacts' | 'skills' | 'connects';
-  onTabChange: (tab: 'chats' | 'projects' | 'artifacts' | 'skills' | 'connects') => void;
+  activeTab: 'chats' | 'pets' | 'projects' | 'artifacts' | 'skills' | 'connects';
+  onTabChange: (tab: 'chats' | 'pets' | 'projects' | 'artifacts' | 'skills' | 'connects') => void;
   onOpenChat: (id: string) => void;
   onDeleteChat: (id: string) => void;
   onNewChat: () => void;
@@ -2158,6 +2333,8 @@ function FixedSidebar(props: {
   onDeleteAllChats?: () => void;
   onOpenModesGallery?: () => void;
   onOpenModels?: () => void;
+  pets?: PetItem[];
+  onRefreshPets?: () => void;
 }) {
   const [sidebarMode, setSidebarMode] = useState<'home' | 'cowork'>('home');
   const [coworkSubTab, setCoworkSubTab] = useState<'surface' | 'skills' | 'mcp' | 'data'>('surface');
@@ -2241,7 +2418,7 @@ function FixedSidebar(props: {
     } else if (props.activeTab === 'connects') {
       setSidebarMode('cowork');
       setCoworkSubTab('mcp');
-    } else if (props.activeTab === 'chats' || props.activeTab === 'projects' || props.activeTab === 'artifacts') {
+    } else if (props.activeTab === 'chats' || props.activeTab === 'pets' || props.activeTab === 'projects' || props.activeTab === 'artifacts') {
       setSidebarMode('home');
     }
   }, [props.activeTab]);
@@ -2369,6 +2546,29 @@ function FixedSidebar(props: {
                   <span>Search</span>
                 </button>
               )}
+
+              {/* Pets */}
+              <button
+                onClick={() => {
+                  setSidebarMode('home');
+                  props.onTabChange('pets');
+                  props.onRefreshPets?.();
+                  if (props.isOverlay) props.onClose();
+                }}
+                className={`w-full px-3 py-1.5 rounded-xl text-xs transition-colors flex items-center justify-between ${
+                  props.activeTab === 'pets'
+                    ? 'bg-violet-950/70 text-violet-200 border border-violet-600/60 font-medium'
+                    : 'hover:bg-slate-800/50 text-slate-300 hover:text-white'
+                }`}
+              >
+                <div className="flex items-center space-x-2.5">
+                  <PawPrint className={`w-4 h-4 ${props.activeTab === 'pets' ? 'text-violet-300' : 'text-violet-400'}`} />
+                  <span>Pets</span>
+                </div>
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-300">
+                  {(props.pets || []).length}
+                </span>
+              </button>
 
               {/* Projects */}
               <button
@@ -2510,8 +2710,10 @@ function FixedSidebar(props: {
                       </div>
                     ) : (
                       <>
-                        {/* Claude-style indicator dot */}
-                        {isWarning ? (
+                        {/* Claude-style indicator dot (or Pet companion badge) */}
+                        {chat.pet_id ? (
+                          <PawPrint className="w-3.5 h-3.5 text-violet-400 mr-2.5 shrink-0" />
+                        ) : isWarning ? (
                           <AlertTriangle className="w-3.5 h-3.5 text-amber-400 mr-2.5 shrink-0" />
                         ) : isActive ? (
                           <span className="w-2 h-2 rounded-full bg-cyan-400 mr-2.5 shrink-0 shadow-[0_0_6px_#38bdf8]" />
@@ -4785,6 +4987,23 @@ function Composer(props: {
               className="text-[10px] text-slate-500 hover:text-slate-300 hover:underline transition-colors"
             >
               Reset to General
+            </button>
+          </div>
+        )}
+
+        {props.mode === 'job_hunter' && (
+          <div className="flex items-center justify-between px-2.5 py-1.5 mb-2 rounded-xl bg-emerald-950/40 border border-emerald-800/60 text-xs">
+            <div className="flex items-center space-x-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span className="text-[11px] font-semibold text-emerald-300">Paired App: Emiliano Job Hunter</span>
+              <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">(:8766 SQLite Tracker)</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => coworkApi.launchJobHunter()}
+              className="px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[10px] flex items-center space-x-1 shadow-sm transition cursor-pointer"
+            >
+              <span>🎯 Focus Radar App</span>
             </button>
           </div>
         )}

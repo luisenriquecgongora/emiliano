@@ -18,6 +18,8 @@ export interface ChatSummary {
   created_at: string;
   updated_at: string;
   message_count: number;
+  project_id?: string | null;
+  pet_id?: string | null;
 }
 
 export interface ToolCallRecord {
@@ -398,12 +400,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const chatsApi = {
-  list: () => request<ChatSummary[]>('/api/chats'),
+  list: (petId?: string) =>
+    request<ChatSummary[]>(petId ? `/api/chats?pet_id=${encodeURIComponent(petId)}` : '/api/chats'),
   get: (id: string) => request<ChatDetail>(`/api/chats/${id}`),
-  create: (title?: string, projectId?: string) =>
+  create: (title?: string, projectId?: string, petId?: string) =>
     request<ChatSummary>('/api/chats', {
       method: 'POST',
-      body: JSON.stringify({ title, project_id: projectId }),
+      body: JSON.stringify({ title, project_id: projectId, pet_id: petId }),
     }),
   remove: (id: string) => request<void>(`/api/chats/${id}`, { method: 'DELETE' }),
   removeAll: () => request<{ deleted: number }>('/api/chats', { method: 'DELETE' }),
@@ -413,6 +416,103 @@ export const chatsApi = {
     request<CompactResult>(`/api/chats/${id}/compact`, { method: 'POST' }),
   clear: (id: string) =>
     request<{ status: string; chat_id: string }>(`/api/chats/${id}/clear`, { method: 'POST' }),
+};
+
+export interface PetMcpSpec {
+  id: string;
+  required: boolean;
+  transport: string;
+  command?: string | null;
+  args?: string[];
+  url?: string | null;
+  description?: string;
+  tools?: string[];
+  scope?: string | null;
+}
+
+export interface PetStarter {
+  title: string;
+  prompt: string;
+}
+
+export interface PetReadiness {
+  status: 'ready' | 'setup_needed' | 'approval_required';
+  missing_required_mcps: number;
+  skills: { id: string; title: string; status: string; description?: string }[];
+  mcp_servers: (PetMcpSpec & { status: 'connected' | 'installable' | 'missing_runtime' | 'not_configured' })[];
+  local_models: {
+    provider: string;
+    model: string;
+    min_vram_gb?: number;
+    why?: string;
+    fit: ModelFit;
+    installed: boolean;
+  }[];
+  cloud_models: {
+    provider: string;
+    model: string;
+    why?: string;
+    ready: boolean;
+  }[];
+  auxiliary_roles?: Record<string, Record<string, string>>;
+  min_context_tokens?: number | null;
+  best_model?: {
+    provider: string;
+    model: string;
+    reason: string;
+    needs_pull?: boolean;
+  } | null;
+}
+
+export interface PetItem {
+  id: string;
+  name: string;
+  short_label: string;
+  tagline: string;
+  category: string;
+  avatar: string;
+  accent_color: string;
+  version: string;
+  trust_tier: 'builtin' | 'user' | 'staged' | string;
+  skills: string[];
+  mcp_servers: PetMcpSpec[];
+  tools: Record<string, any>;
+  recommended_models: Record<string, any>;
+  starters: PetStarter[];
+  system_prompt: string;
+  path?: string;
+  readiness?: PetReadiness;
+}
+
+export const petsApi = {
+  list: async (): Promise<PetItem[]> => {
+    const res = await request<{ pets: PetItem[] }>('/api/pets');
+    return res.pets || [];
+  },
+  get: (id: string) => request<PetItem>(`/api/pets/${encodeURIComponent(id)}`),
+  create: (payload: {
+    id: string;
+    name: string;
+    short_label?: string;
+    tagline: string;
+    category?: string;
+    avatar?: string;
+    accent_color?: string;
+    skills?: string[];
+    system_prompt: string;
+    recommended_models?: Record<string, any>;
+    starters?: PetStarter[];
+  }) =>
+    request<PetItem>('/api/pets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  approve: (id: string) => request<PetItem>(`/api/pets/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
+  provision: (id: string) =>
+    request<{ pet_id: string; results: { id: string; ok?: boolean; status: string; tools?: number; error?: string }[] }>(
+      `/api/pets/${encodeURIComponent(id)}/provision`,
+      { method: 'POST' }
+    ),
 };
 
 /** A provider or harness from GET /api/models. */
