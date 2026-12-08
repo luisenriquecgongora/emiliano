@@ -483,6 +483,9 @@ def run(goal: str, policy: str, harness: Optional[str], provider: Optional[str],
     def _on_reasoning(chunk: str):
         click.echo(click.style(chunk, dim=True, fg="bright_black"), nl=False)
 
+    def _on_notice(notice: dict):
+        click.echo(click.style(f"\n[Warning] {notice.get('message', '')}", fg="yellow"), err=True)
+
     async def _execute():
         # Ollama loads the model in its own process while this one routes the request. Not litellm: importing
         # it alongside held the GIL and slowed routing from 9 s to 44 s (local calls do not need it).
@@ -497,6 +500,7 @@ def run(goal: str, policy: str, harness: Optional[str], provider: Optional[str],
                 on_chunk=_on_chunk,
                 on_reasoning=_on_reasoning,
                 on_route_selected=_on_route,
+                on_notice=_on_notice,
                 timeout=timeout,
             )
             click.echo()
@@ -935,6 +939,9 @@ def chat(policy: str, harness: Optional[str], provider: Optional[str], model: Op
         def _chat_reasoning(chunk: str):
             click.echo(click.style(chunk, dim=True, fg="bright_black"), nl=False)
 
+        def _chat_notice(notice: dict):
+            click.echo(click.style(f"\n[Warning] {notice.get('message', '')}", fg="yellow"), err=True)
+
         async def _execute_turn():
             try:
                 cap, reply = await dispatcher.execute_task(
@@ -947,6 +954,7 @@ def chat(policy: str, harness: Optional[str], provider: Optional[str], model: Op
                     on_chunk=_chat_chunk,
                     on_reasoning=_chat_reasoning,
                     on_route_selected=_chat_route,
+                    on_notice=_chat_notice,
                     timeout=timeout,
                 )
                 click.echo()

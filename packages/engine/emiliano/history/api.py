@@ -21,6 +21,8 @@ WebSocket /api/chat:
               {"type": "route", "name": "...", "display_name": "..."}
               {"type": "reasoning", "content": "..."}     model reasoning, shown collapsed
               {"type": "chunk", "content": "..."}         answer text
+              {"type": "notice", "level": "warning", "code": "CONTEXT_TRUNCATED", "message": "..."}
+                                                          non-fatal warning (e.g. context truncated)
               {"type": "done", "message": {...}, "chat": {...}}
               {"type": "cancelled"} | {"type": "error", "message": "...", "code": "..."}
 """
@@ -243,6 +245,12 @@ SPECIALIST_MODE_CONFIGS = {
             "using DOM perception, field autofill, document attachment, and human-in-the-loop confirmation before submission."
         ),
         "preferred_skills": ["position_diagnostics", "ats_tailoring", "cv_engineering", "anti_detection", "chrome_autofill", "interview_prep"],
+        "paired_app": {
+            "name": "Emiliano Job Hunter",
+            "port": 8766,
+            "badge": "Quantum Radar CRM",
+            "description": "Self-contained visual career radar & SQLite application tracker CRM.",
+        },
     },
     "antigravity": {
         "title": "Desktop Cowork & Automation",
@@ -272,6 +280,7 @@ async def list_specialist_modes():
             "category": cfg.get("category", "general"),
             "description": cfg["system_prompt"],
             "preferred_skills": cfg.get("preferred_skills", []),
+            "paired_app": cfg.get("paired_app"),
         })
     return {"modes": modes_list}
 
@@ -283,6 +292,166 @@ def _store(app) -> HistoryStore:
 class NewChat(BaseModel):
     title: Optional[str] = None
     project_id: Optional[str] = None
+    pet_id: Optional[str] = None
+
+
+class NewPet(BaseModel):
+    id: str
+    name: str
+    short_label: Optional[str] = None
+    tagline: str = ""
+    category: str = "custom"
+    avatar: str = "sparkles"
+    accent_color: str = "cyan"
+    skills: List[str] = []
+    mcp_servers: List[dict] = []
+    tools: dict = {}
+    recommended_models: dict = {}
+    starters: List[dict] = []
+    system_prompt: str = ""
+    staged: bool = False
+
+
+async def _pet_readiness_context(request: Request):
+    """Collects configured MCPs, installed Ollama models, and ready providers for Pet readiness."""
+    configured_mcps = {}
+    installed_ollama: List[str] = []
+    ready_providers: List[str] = []
+    try:
+        disp = request.app.state.get_dispatcher()
+        configured_mcps = getattr(disp.config, "mcp_servers", None) or {}
+        ollama_mgr = getattr(disp.registry, "ollama_mgr", None)
+        if ollama_mgr is not None:
+            installed_ollama = await ollama_mgr.list_installed_models()
+        cred_mgr = getattr(disp.registry, "cred_mgr", None)
+        if cred_mgr is not None:
+            for prov in ("anthropic", "openai", "deepseek", "gemini"):
+                if cred_mgr.get_key(prov):
+                    ready_providers.append(prov)
+    except Exception:
+        pass
+    return configured_mcps, installed_ollama, ready_providers
+
+
+@router.get("/pets")
+async def list_pets(request: Request, include_staged: bool = True):
+    """List available Pet companions with live readiness across skills, MCPs, and hardware-fit models."""
+    from ..core.pets import PetManager
+
+    pm = PetManager.get_instance()
+    pm.discover_all()
+    configured_mcps, installed_ollama, ready_providers = await _pet_readiness_context(request)
+    items = []
+    for pet in pm.list_pets(include_staged=include_staged):
+        readiness = pm.resolve_readiness(
+            pet,
+            configured_mcps=configured_mcps,
+            installed_ollama_models=installed_ollama,
+            available_providers=ready_providers,
+        )
+        items.append({**pet.to_dict(), "readiness": readiness})
+    return {"pets": items}
+
+
+@router.get("/pets/{pet_id}")
+async def get_pet(request: Request, pet_id: str):
+    """Return full Pet definition and live readiness details."""
+    from ..core.pets import PetManager
+
+    pm = PetManager.get_instance()
+    pet = pm.get_pet(pet_id)
+    if pet is None:
+        raise HTTPException(status_code=404, detail="Pet not found")
+    configured_mcps, installed_ollama, ready_providers = await _pet_readiness_context(request)
+    readiness = pm.resolve_readiness(
+        pet,
+        configured_mcps=configured_mcps,
+        installed_ollama_models=installed_ollama,
+        available_providers=ready_providers,
+    )
+    return {**pet.to_dict(), "readiness": readiness}
+
+
+@router.post("/pets", status_code=201)
+async def create_pet(request: Request, body: NewPet):
+    """Creates a custom user Pet manifest in ~/.emiliano/pets/<id>/PET.md (or staged_pets)."""
+    from ..core.pets import PetManager
+
+    pm = PetManager.get_instance()
+    try:
+        pet = pm.create_pet(
+            pet_id=body.id,
+            name=body.name,
+            short_label=body.short_label or body.name,
+            tagline=body.tagline,
+            system_prompt=body.system_prompt,
+            category=body.category,
+            avatar=body.avatar,
+            accent_color=body.accent_color,
+            skills=body.skills,
+            mcp_servers=body.mcp_servers,
+            tools=body.tools,
+            recommended_models=body.recommended_models,
+            starters=body.starters,
+            staged=body.staged,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return pet.to_dict()
+
+
+@router.post("/pets/{pet_id}/approve")
+async def approve_pet(pet_id: str):
+    """Approves a quarantined staged Pet manifest after human review."""
+    from ..core.pets import PetManager
+
+    pm = PetManager.get_instance()
+    approved = pm.approve_pet(pet_id)
+    if approved is None:
+        raise HTTPException(status_code=404, detail="Staged pet not found")
+    return approved.to_dict()
+
+
+@router.post("/pets/{pet_id}/provision")
+async def provision_pet_mcps(request: Request, pet_id: str):
+    """
+    Probes and optionally registers a Pet's declared stdio MCP servers into emiliano.yaml
+    (explicit human-triggered action; refuses quarantined staged Pets).
+    """
+    from ..core.pets import PetManager
+    from ..mcp.connect import check as check_mcp
+
+    pm = PetManager.get_instance()
+    pet = pm.get_pet(pet_id)
+    if pet is None:
+        raise HTTPException(status_code=404, detail="Pet not found")
+    if pet.trust_tier == "staged":
+        raise HTTPException(status_code=403, detail="Approve this staged Pet before provisioning its MCP servers.")
+
+    configured_mcps, _, _ = await _pet_readiness_context(request)
+    results = []
+    for m in pet.mcp_servers:
+        if m.transport == "builtin":
+            results.append({"id": m.id, "ok": True, "status": "builtin", "tools": 0, "error": ""})
+        elif m.id in configured_mcps:
+            cfg = configured_mcps[m.id]
+            entry = cfg.model_dump(exclude_none=True) if hasattr(cfg, "model_dump") else dict(cfg)
+            probe = await asyncio.to_thread(check_mcp, m.id, entry)
+            results.append({"id": m.id, "status": "probed", **probe})
+        elif m.transport == "stdio" and m.command:
+            import shutil as _shutil
+            has_bin = bool(_shutil.which(m.command))
+            results.append({
+                "id": m.id,
+                "ok": has_bin,
+                "status": "runtime_ready" if has_bin else "missing_runtime",
+                "command": m.command,
+                "args": m.args,
+                "error": "" if has_bin else f"Command '{m.command}' not found on PATH.",
+            })
+        else:
+            results.append({"id": m.id, "ok": False, "status": "not_configured", "error": "Connect via MCP Connections."})
+    return {"pet_id": pet_id, "results": results}
 
 
 class NewProject(BaseModel):
@@ -309,13 +478,28 @@ class NewArtifact(BaseModel):
 
 
 @router.get("/chats")
-async def list_chats(request: Request, limit: int = 50, offset: int = 0, project_id: Optional[str] = None):
-    return _store(request.app).list_chats(limit=min(max(limit, 1), 200), offset=max(offset, 0), project_id=project_id)
+async def list_chats(
+    request: Request,
+    limit: int = 50,
+    offset: int = 0,
+    project_id: Optional[str] = None,
+    pet_id: Optional[str] = None,
+):
+    return _store(request.app).list_chats(
+        limit=min(max(limit, 1), 200),
+        offset=max(offset, 0),
+        project_id=project_id,
+        pet_id=pet_id,
+    )
 
 
 @router.post("/chats", status_code=201)
 async def create_chat(request: Request, body: NewChat):
-    return _store(request.app).create_chat(title=body.title, project_id=body.project_id)
+    return _store(request.app).create_chat(
+        title=body.title,
+        project_id=body.project_id,
+        pet_id=body.pet_id,
+    )
 
 
 @router.get("/chats/{chat_id}")
@@ -586,7 +770,8 @@ async def chat_socket(websocket: WebSocket):
             await websocket.send_json(await outbox.get())
 
     async def respond(chat_id: str, content: str, mode: Optional[str],
-                      provider: Optional[str] = None, model: Optional[str] = None) -> None:
+                      provider: Optional[str] = None, model: Optional[str] = None,
+                      pet_id: Optional[str] = None) -> None:
         # A model picked in the dock answers directly, whatever the mode says
         policy, harness = (None, None) if provider else resolve_mode(mode)
         answer = []
@@ -621,25 +806,79 @@ async def chat_socket(websocket: WebSocket):
         def on_tool(tool_info: dict) -> None:
             emit({"type": "tool_call", **tool_info})
 
+        def on_notice(notice: dict) -> None:
+            emit({"type": "notice", **notice})
+
         try:
             logger.info(f"[History] Processing user message for chat_id={chat_id} (mode={mode}, policy={policy}, harness={harness}): {content[:100]}")
             chat_obj = store.get_chat(chat_id) or {}
             chat_proj_id = chat_obj.get("project_id")
+            active_pet_id = pet_id or chat_obj.get("pet_id")
             project = store.get_project(chat_proj_id) if chat_proj_id else None
             project_workspace = project.get("root_path") if project else None
             project_prompt = project.get("system_prompt") if project else None
 
             conv_msgs = store.conversation(chat_id)
 
+            # Pet Companion Prompt, Preloaded Skills & Scoped MCP Context (JEF-C287058C)
+            pet_context: Optional[dict] = None
+            if active_pet_id:
+                try:
+                    from ..core.pets import PetManager
+
+                    pm = PetManager.get_instance()
+                    pet_def = pm.get_pet(active_pet_id)
+                    if pet_def and pet_def.trust_tier != "staged":
+                        pet_guideline = pm.build_system_prompt(pet_def)
+                        has_pet_prompt = any(
+                            m.get("role") == "system" and f"Active Pet Companion: [{pet_def.name}]" in m.get("content", "")
+                            for m in conv_msgs
+                        )
+                        if not has_pet_prompt:
+                            conv_msgs = [{"role": "system", "content": pet_guideline}] + conv_msgs
+                        scoped_ids = [m.id for m in pet_def.mcp_servers if m.transport != "builtin"]
+                        allow_tools: List[str] = []
+                        for m in pet_def.mcp_servers:
+                            allow_tools.extend(m.tools or [])
+                        pet_context = {
+                            "pet_id": pet_def.id,
+                            "mcp_server_ids": scoped_ids,
+                            "mcp_allow_tools": allow_tools,
+                            "tools": pet_def.tools,
+                        }
+                except Exception as pet_err:
+                    logger.warning(f"[History] Failed to hydrate pet '{active_pet_id}': {pet_err}")
+
             # SOTA Specialist Mode Prompt Injection:
             # Dynamically activates domain persona, specialized guidance, and preferred MCP tools
             mode_key = (mode or "").lower()
-            if mode_key in SPECIALIST_MODE_CONFIGS and mode_key != "auto":
+            if not active_pet_id and mode_key in SPECIALIST_MODE_CONFIGS and mode_key != "auto":
                 spec_cfg = SPECIALIST_MODE_CONFIGS[mode_key]
                 spec_prompt = spec_cfg["system_prompt"]
                 has_spec_prompt = any(m.get("role") == "system" and spec_prompt in m.get("content", "") for m in conv_msgs)
                 if not has_spec_prompt:
                     spec_guideline = f"Active Domain Mode: [{spec_cfg['title']}]\n{spec_prompt}"
+                    if mode_key == "job_hunter":
+                        try:
+                            import httpx
+                            with httpx.Client(timeout=1.0) as client:
+                                ctx_res = client.get("http://127.0.0.1:8766/api/candidate-profile")
+                                if ctx_res.status_code == 200:
+                                    prof = ctx_res.json()
+                                    cv_list = [f"{v['id']} ({v['name']})" for v in prof.get("cv_variants", [])]
+                                    spec_guideline += (
+                                        f"\n\nPAIRED COMPANION SOFTWARE: Emiliano Job Hunter (SQLite CRM on port 8766).\n"
+                                        f"CANDIDATE PROFILE GROUNDING (Source of Truth):\n"
+                                        f"- Name: {prof.get('full_name')}, {prof.get('title')} ({prof.get('years_of_experience')} yrs exp)\n"
+                                        f"- Location: {prof.get('location', {}).get('city')}, {prof.get('location', {}).get('country')} ({prof.get('location', {}).get('timezone')})\n"
+                                        f"- Legal Entity: {prof.get('legal_entity', {}).get('contract_type')} - {prof.get('legal_entity', {}).get('tax_status')}\n"
+                                        f"- Target Comp: {prof.get('target_compensation', {}).get('pln_monthly_b2b')} | {prof.get('target_compensation', {}).get('eur_annual_b2b')}\n"
+                                        f"- Core Competencies: {', '.join(prof.get('core_competencies', [])[:5])}\n"
+                                        f"- Registered CV Variants: {', '.join(cv_list)}\n"
+                                        f"You act as the autonomous driver for Emiliano Job Hunter: evaluate roles, analyze fit scores, guide stages (diagnostic -> applied -> interviewing -> offer), and recommend exact CV variants."
+                                    )
+                        except Exception:
+                            pass
                     conv_msgs = [{"role": "system", "content": spec_guideline}] + conv_msgs
 
             if project_prompt:
@@ -662,7 +901,7 @@ async def chat_socket(websocket: WebSocket):
                     conv_msgs = [{"role": "system", "content": guideline}] + conv_msgs
 
             logger.info(f"[History] Dispatching to execute_task (goal: {content[:80]}...)")
-            cap, full = await websocket.app.state.get_dispatcher().execute_task(
+            exec_kwargs = dict(
                 goal=content,
                 policy=policy,
                 harness_override=harness,
@@ -673,10 +912,14 @@ async def chat_socket(websocket: WebSocket):
                 on_reasoning=on_reason,
                 on_route_selected=lambda c: emit({"type": "route", "name": c.name, "display_name": c.display_name}),
                 on_tool_call=on_tool,
+                on_notice=on_notice,
                 on_permission=ask_permission,
                 reasoning=None,
                 workspace=project_workspace,
             )
+            if pet_context is not None:
+                exec_kwargs["pet_context"] = pet_context
+            cap, full = await websocket.app.state.get_dispatcher().execute_task(**exec_kwargs)
             logger.info(f"[History] Task completed via {cap.display_name}. Response length: {len(full)} chars.")
             t_done = time.perf_counter()
             total_duration_s = max(0.001, t_done - t0)
@@ -861,7 +1104,13 @@ async def chat_socket(websocket: WebSocket):
                 continue
             emit({"type": "user_message", "message": user_message})
             running = asyncio.create_task(respond(
-                chat_id, content, data.get("mode"), data.get("provider") or None, data.get("model") or None))
+                chat_id,
+                content,
+                data.get("mode"),
+                data.get("provider") or None,
+                data.get("model") or None,
+                data.get("pet_id") or None,
+            ))
     except WebSocketDisconnect:
         pass
     finally:

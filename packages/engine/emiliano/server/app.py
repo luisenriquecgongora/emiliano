@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import httpx
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional, Set, Union
@@ -943,6 +944,181 @@ async def reveal_browser_extension(payload: Optional[Dict[str, Any]] = None):
     except Exception as e:
         logger.error(f"[Server] Failed to reveal extension folder {path_str}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+STANDALONE_JOB_HUNTER_URL = "http://127.0.0.1:8766"
+
+
+@app.get("/api/job-hunter/status")
+async def get_job_hunter_status():
+    """
+    Returns installation status, live process status, and connects to the
+    self-contained Job Hunter standalone software (port 8766).
+    """
+    root_dir = Path(__file__).resolve().parents[5]
+    exe_path = root_dir / "emiliano-job-hunter" / "src-tauri" / "target" / "release" / "emiliano-job-hunter.exe"
+    is_installed = exe_path.exists()
+
+    backend_online = False
+    remote_data = {}
+    try:
+        async with httpx.AsyncClient(timeout=1.0) as client:
+            res = await client.get(f"{STANDALONE_JOB_HUNTER_URL}/api/status")
+            if res.status_code == 200:
+                backend_online = True
+                remote_data = res.json()
+    except Exception:
+        pass
+
+    is_running = False
+    if os.name == "nt":
+        try:
+            out = subprocess.check_output('tasklist /fi "imagename eq emiliano-job-hunter.exe"', shell=True, text=True)
+            is_running = "emiliano-job-hunter.exe" in out.lower()
+        except Exception:
+            pass
+
+    return {
+        "installed": is_installed,
+        "running": is_running or backend_online,
+        "backend_online": backend_online,
+        "port": 8766,
+        "exe_path": str(exe_path) if is_installed else None,
+        "total_applications": remote_data.get("totalApplications", 0),
+        "active_pipeline": remote_data.get("activePipeline", 0),
+        "database": remote_data.get("database")
+    }
+
+
+@app.get("/api/job-hunter/applications")
+async def get_job_applications(stage: Optional[str] = None, search: Optional[str] = None):
+    """
+    Fetches live applications from the self-contained Job Hunter SQLite server.
+    """
+    try:
+        params = {}
+        if stage:
+            params["stage"] = stage
+        if search:
+            params["search"] = search
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            res = await client.get(f"{STANDALONE_JOB_HUNTER_URL}/api/applications", params=params)
+            if res.status_code == 200:
+                return res.json()
+    except Exception as e:
+        logger.warning(f"[Server] Failed to connect to Job Hunter backend: {e}")
+    return {"applications": [], "count": 0}
+
+
+@app.post("/api/job-hunter/applications")
+async def save_job_application(payload: dict):
+    """
+    Emiliano Chat Driver: commits a new job application lead into the
+    self-contained Job Hunter SQLite database.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            res = await client.post(f"{STANDALONE_JOB_HUNTER_URL}/api/applications", json=payload)
+            if res.status_code == 200:
+                return res.json()
+            raise HTTPException(status_code=res.status_code, detail=res.text)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.patch("/api/job-hunter/applications/{app_id}")
+async def update_job_application(app_id: str, payload: dict):
+    """
+    Emiliano Chat Driver: transitions a stage or updates notes in Job Hunter SQLite.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            res = await client.patch(f"{STANDALONE_JOB_HUNTER_URL}/api/applications/{app_id}", json=payload)
+            if res.status_code == 200:
+                return res.json()
+            raise HTTPException(status_code=res.status_code, detail=res.text)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/job-hunter/context")
+async def get_job_hunter_context():
+    """
+    Provides rich structured candidate context and live pipeline state
+    to Emiliano Chat when Autonomous Job Hunter mode is active.
+    """
+    context = {"profile": None, "applications": [], "stats": None}
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            p = await client.get(f"{STANDALONE_JOB_HUNTER_URL}/api/candidate-profile")
+            if p.status_code == 200:
+                context["profile"] = p.json()
+            a = await client.get(f"{STANDALONE_JOB_HUNTER_URL}/api/applications")
+            if a.status_code == 200:
+                context["applications"] = a.json().get("applications", [])
+            s = await client.get(f"{STANDALONE_JOB_HUNTER_URL}/api/stats")
+            if s.status_code == 200:
+                context["stats"] = s.json()
+    except Exception as e:
+        logger.warning(f"[Server] Failed to fetch structured context from Job Hunter: {e}")
+    return context
+
+
+@app.post("/api/job-hunter/launch")
+async def launch_job_hunter():
+    """
+    Ensures both the self-contained Job Hunter backend (8766) and the
+    standalone desktop application are launched and focused.
+    """
+    root_dir = Path(__file__).resolve().parents[5]
+    jh_dir = root_dir / "emiliano-job-hunter"
+    exe_path = jh_dir / "src-tauri" / "target" / "release" / "emiliano-job-hunter.exe"
+
+    # 1. Ensure standalone Python backend (8766) is running
+    backend_running = False
+    try:
+        async with httpx.AsyncClient(timeout=0.8) as client:
+            res = await client.get(f"{STANDALONE_JOB_HUNTER_URL}/health")
+            backend_running = (res.status_code == 200)
+    except Exception:
+        pass
+
+    if not backend_running:
+        server_py = jh_dir / "server.py"
+        if server_py.exists():
+            try:
+                subprocess.Popen([sys.executable, str(server_py)], cwd=str(jh_dir))
+                logger.info("[Server] Launched self-contained Job Hunter server on port 8766")
+            except Exception as e:
+                logger.error(f"[Server] Failed to start Job Hunter backend: {e}")
+
+    # 2. Launch or bring Tauri executable to front
+    if exe_path.exists():
+        try:
+            if os.name == "nt":
+                try:
+                    # Invoke-CimMethod ensures interactive desktop session creation outside background service boundaries
+                    ps_cmd = f"Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = '{str(exe_path).replace(chr(92), chr(92)*2)}'; CurrentDirectory = '{str(jh_dir).replace(chr(92), chr(92)*2)}' }}"
+                    subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd], timeout=4, capture_output=True)
+                except Exception:
+                    os.startfile(str(exe_path))
+            else:
+                subprocess.Popen([str(exe_path)], cwd=str(jh_dir))
+            return {"launched": True, "type": "desktop", "port": 8766}
+        except Exception as e:
+            logger.error(f"[Server] Failed to launch Job Hunter binary: {e}")
+
+    tracker_html = jh_dir / "dist" / "index.html"
+    if tracker_html.exists():
+        try:
+            if os.name == "nt":
+                os.startfile(str(tracker_html))
+            return {"launched": True, "type": "browser", "path": str(tracker_html), "port": 8766}
+        except Exception as e:
+            logger.error(f"[Server] Failed to open tracker HTML: {e}")
+
+    raise HTTPException(status_code=404, detail="Job Hunter executable or dashboard not found.")
+
 
 
 @app.post("/api/cowork/research")

@@ -72,6 +72,7 @@ class Chat(Base):
     project_id: Mapped[Optional[str]] = mapped_column(
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    pet_id: Mapped[Optional[str]] = mapped_column(String, nullable=True, index=True)
     title: Mapped[str] = mapped_column(String, default=DEFAULT_TITLE)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
@@ -89,6 +90,7 @@ class Chat(Base):
         return {
             "id": self.id,
             "project_id": self.project_id,
+            "pet_id": self.pet_id,
             "title": self.title,
             "created_at": _iso(self.created_at),
             "updated_at": _iso(self.updated_at),
@@ -178,6 +180,9 @@ class HistoryStore:
             cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(chats)")]
             if "project_id" not in cols:
                 conn.exec_driver_sql("ALTER TABLE chats ADD COLUMN project_id TEXT REFERENCES projects(id)")
+                conn.commit()
+            if "pet_id" not in cols:
+                conn.exec_driver_sql("ALTER TABLE chats ADD COLUMN pet_id TEXT")
                 conn.commit()
             msg_cols = [r[1] for r in conn.exec_driver_sql("PRAGMA table_info(messages)")]
             if "reasoning" not in msg_cols:
@@ -309,21 +314,35 @@ class HistoryStore:
     # -------------------------------------------------------------
     # CHATS
     # -------------------------------------------------------------
-    def create_chat(self, title: Optional[str] = None, project_id: Optional[str] = None) -> Dict:
+    def create_chat(
+        self,
+        title: Optional[str] = None,
+        project_id: Optional[str] = None,
+        pet_id: Optional[str] = None,
+    ) -> Dict:
         with self._session.begin() as db:
             chat = Chat(
                 title=(title or DEFAULT_TITLE).strip()[:TITLE_LENGTH] or DEFAULT_TITLE,
                 project_id=project_id,
+                pet_id=pet_id,
             )
             db.add(chat)
             db.flush()
             return chat.to_dict()
 
-    def list_chats(self, limit: int = 50, offset: int = 0, project_id: Optional[str] = None) -> List[Dict]:
+    def list_chats(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        project_id: Optional[str] = None,
+        pet_id: Optional[str] = None,
+    ) -> List[Dict]:
         with self._session() as db:
             query = select(Chat).order_by(Chat.updated_at.desc())
             if project_id:
                 query = query.where(Chat.project_id == project_id)
+            if pet_id:
+                query = query.where(Chat.pet_id == pet_id)
             chats = db.scalars(query.limit(limit).offset(offset))
             return [c.to_dict() for c in chats]
 
