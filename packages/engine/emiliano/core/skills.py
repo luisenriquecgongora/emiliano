@@ -83,6 +83,7 @@ class SkillManager:
         dirs = [
             (self.skills_dir, "active"),
             (self.staged_dir, "staged"),
+            (self.workspace_root / ".agents" / "pets", "active"),
             (self.workspace_root / "skills", "active"),
             (self.workspace_root / "emiliano-cowork-plaatoos" / "skills", "active"),
         ]

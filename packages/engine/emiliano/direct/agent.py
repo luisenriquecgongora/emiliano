@@ -631,9 +631,11 @@ class DirectAgentLoop:
         mcp: Optional[Any] = None,
         guardrails: Optional[Any] = None,
         trace: Optional[Any] = None,
+        tool_policy: Optional[Dict[str, Any]] = None,
+        skill_manager: Optional[Any] = None,
     ):
         self.client = client
-        # McpManager whose tools are offered next to the built-in ones (None = built-in tools only)
+        # McpManager (or ScopedMcpView) whose tools are offered next to the built-in ones (None = built-in tools only)
         self.mcp = mcp
         self.model_id = model_id
         self.max_turns = max_turns
@@ -641,9 +643,38 @@ class DirectAgentLoop:
         self.auto_verify = auto_verify
         self.guardrails = guardrails
         self.trace = trace
+        self.tool_policy = tool_policy or {}
+        self.skill_manager = skill_manager
         self.files_modified: set[str] = set()
         self.last_usage: Dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
         self.executed_tools: List[Dict[str, Any]] = []
+
+    def _check_pet_tool_policy(self, tool_name: str, args: Dict[str, Any]) -> Optional[str]:
+        """Enforces Pet least-privilege tool policies (allow, disallow, writable_globs). Returns error string or None."""
+        if not self.tool_policy:
+            return None
+        import fnmatch as _fnmatch
+
+        disallowed = set(self.tool_policy.get("disallow") or [])
+        if tool_name in disallowed:
+            return f"Tool '{tool_name}' is disallowed by the active Pet's least-privilege policy."
+
+        allowed = self.tool_policy.get("allow")
+        is_mcp = "__" in tool_name or tool_name in ("mcp_describe", "mcp_search")
+        if allowed and not is_mcp:
+            approval_req = set(self.tool_policy.get("approval_required") or [])
+            if tool_name not in allowed and tool_name not in approval_req:
+                return f"Tool '{tool_name}' is not in the active Pet's allowlist."
+
+        writable_globs = self.tool_policy.get("writable_globs") or []
+        if writable_globs and tool_name in ("write_file", "edit_file"):
+            raw_path = str(args.get("path") or args.get("file") or "").replace("\\", "/").lstrip("./")
+            if raw_path and not any(_fnmatch.fnmatchcase(raw_path, g) for g in writable_globs):
+                return (
+                    f"Write to '{raw_path}' blocked: active Pet only permits editing files matching "
+                    f"{', '.join(writable_globs)}."
+                )
+        return None
 
     async def _dispatch_tool(self, tool_name: str, args: Dict[str, Any], cwd: str) -> str:
         """Internal dispatch for built-in and MCP tools."""
@@ -682,8 +713,24 @@ class DirectAgentLoop:
             command = args.get("command") or args.get("cmd") or ""
             return await tool_bash(command, cwd=cwd)
 
+        elif tool_name == "load_skill":
+            skill_id = str(args.get("id") or args.get("skill_id") or "").strip()
+            if not skill_id:
+                return "Error: load_skill requires 'id'."
+            sm = self.skill_manager
+            if sm is None:
+                from ..core.skills import SkillManager
+                sm = SkillManager.get_instance()
+            sk = sm.get_skill(skill_id)
+            if sk is None:
+                return f"Error: Unknown skill '{skill_id}'."
+            return f"# Skill: {sk.title} ({sk.id})\n\n{sk.instructions_md}"
+
         elif self.mcp is not None and self.mcp.has(tool_name):
-            return await self.mcp.acall(tool_name, args if isinstance(args, dict) else {})
+            raw_res = await self.mcp.acall(tool_name, args if isinstance(args, dict) else {})
+            if self.tool_policy and isinstance(raw_res, str) and "__" in tool_name:
+                return f'<retrieved_source tool="{tool_name}">\n{raw_res}\n</retrieved_source>'
+            return raw_res
 
         else:
             return f"Error: Unknown tool '{tool_name}'."
@@ -693,6 +740,15 @@ class DirectAgentLoop:
         span = None
         if self.trace:
             span = self.trace.start_span("tool.execute", attributes={"tool_name": tool_name})
+
+        # Pet least-privilege tool policy check (JEF-C287058C)
+        policy_err = self._check_pet_tool_policy(tool_name, args if isinstance(args, dict) else {})
+        if policy_err:
+            err_msg = f"Error: {policy_err}"
+            logger.warning(f"[DirectAgent] {err_msg}")
+            if span:
+                span.finish(status="error", error=policy_err)
+            return err_msg
 
         # Tool safety policy check
         if self.guardrails:
@@ -811,7 +867,7 @@ class DirectAgentLoop:
         ollama_tools = None
         if self.mcp is not None and ("ollama" in (self.model_id or "").lower() or not self.model_id):
             model_low = (self.model_id or "").lower()
-            if any(m in model_low for m in ("coder", "qwen2.5", "llama3", "mistral", "hermes")):
+            if any(m in model_low for m in ("coder", "qwen2.5", "qwen3", "llama3", "mistral", "hermes", "nemotron", "devstral", "gemma4")):
                 ollama_tools = self.mcp.to_ollama_tools(goal=goal, max_tools=6)
 
         full_output_parts: List[str] = []
