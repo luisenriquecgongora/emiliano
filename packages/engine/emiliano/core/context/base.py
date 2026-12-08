@@ -34,6 +34,8 @@ class TruncationMetadata:
     was_truncated: bool
     was_summarized: bool = False
     summary: Optional[str] = None
+    # True when the newest user message itself was shortened or dropped to fit the window
+    newest_truncated: bool = False
 
 
 class ITokenCounter(Protocol):

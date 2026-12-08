@@ -232,6 +232,7 @@ class ContextWindowManager:
                 "truncated_count": 0,
                 "tokens_saved": 0,
                 "was_truncated": False,
+                "newest_truncated": False,
             }
 
         # Calculate limits
@@ -255,6 +256,7 @@ class ContextWindowManager:
                 "truncated_count": len(messages),
                 "tokens_saved": 0,
                 "was_truncated": False,
+                "newest_truncated": False,
             }
 
         # Truncation needed
@@ -275,17 +277,32 @@ class ContextWindowManager:
         tokens_after = self.count_messages_tokens(truncated)
         tokens_saved = current_tokens - tokens_after
 
+        # The newest user message must survive: report when it had to be shortened so the
+        # caller can warn the user instead of silently replying to a partial prompt.
+        newest = next((m for m in reversed(messages) if m.get("role") != "system"), None)
+        newest_truncated = newest is not None and not any(
+            m is newest or (m.get("role") == newest.get("role") and m.get("content") == newest.get("content"))
+            for m in truncated
+        )
+
         logger.info(
             f"Context truncated: {len(messages)} → {len(truncated)} messages, "
             f"{current_tokens} → {tokens_after} tokens (saved {tokens_saved})"
         )
+        if newest_truncated:
+            logger.warning("Context truncated: the newest user message did not fit and was shortened or dropped.")
 
         return truncated, {
             "original_count": len(messages),
             "truncated_count": len(truncated),
             "tokens_saved": tokens_saved,
             "was_truncated": True,
+            "newest_truncated": newest_truncated,
         }
+
+    # When the newest message alone is larger than the budget, keep at least this much of it
+    # (or a quarter of the window, whichever is smaller) rather than dropping it entirely.
+    MIN_NEWEST_MESSAGE_TOKENS = 256
 
     def _truncate_sliding_window(
         self,
@@ -293,7 +310,12 @@ class ContextWindowManager:
         token_limit: int,
     ) -> List[Dict[str, str]]:
         """
-        Sliding window: Keep system message + most recent messages that fit.
+        Sliding window: Keep system messages + the most recent messages that fit.
+
+        The newest non-system message is never dropped. A prompt without the user's latest
+        message makes the model reply to nothing (which is how a huge pasted transcript was
+        silently answered with a generic greeting). If that message alone exceeds the budget,
+        its content is shortened from both ends instead, preserving its role and intent.
 
         Args:
             messages: Full message history
@@ -302,24 +324,104 @@ class ContextWindowManager:
         Returns:
             Truncated message list
         """
-        # Always preserve system messages (role == "system")
         system_messages = [msg for msg in messages if msg.get("role") == "system"]
         other_messages = [msg for msg in messages if msg.get("role") != "system"]
 
-        # Start with system messages
+        if not other_messages:
+            return self._fit_system_messages(system_messages, token_limit)
+
+        # Leave room for the latest message even when system/persistent context is large.
+        newest_reserve = min(self.MIN_NEWEST_MESSAGE_TOKENS, max(1, token_limit // 4))
+        system_messages = self._fit_system_messages(
+            system_messages, max(0, token_limit - newest_reserve)
+        )
         result = system_messages.copy()
         current_tokens = self.count_messages_tokens(result)
 
-        # Add messages from most recent backwards
-        for msg in reversed(other_messages):
+        # Reserve the newest message first, truncating only its content when needed.
+        newest: Optional[Dict[str, str]] = other_messages[-1]
+        remaining = token_limit - current_tokens
+        if self.count_message_tokens(newest) > remaining:
+            newest = self._truncate_message_content(newest, remaining)
+        if newest is not None:
+            result.append(newest)
+            current_tokens += self.count_message_tokens(newest)
+
+        # Add older messages, newest first, while they fit.
+        for msg in reversed(other_messages[:-1]):
             msg_tokens = self.count_message_tokens(msg)
             if current_tokens + msg_tokens <= token_limit:
-                result.insert(len(system_messages), msg)  # Insert after system messages
+                result.insert(len(system_messages), msg)
                 current_tokens += msg_tokens
             else:
                 break
 
         return result
+
+    def _fit_system_messages(
+        self,
+        system_messages: List[Dict[str, str]],
+        token_limit: int,
+    ) -> List[Dict[str, str]]:
+        """Keeps system messages in order, shortening the last one that would overflow."""
+        kept: List[Dict[str, str]] = []
+        used = 0
+        for msg in system_messages:
+            msg_tokens = self.count_message_tokens(msg)
+            if used + msg_tokens <= token_limit:
+                kept.append(msg)
+                used += msg_tokens
+                continue
+            shortened = self._truncate_message_content(msg, token_limit - used)
+            if shortened is not None:
+                kept.append(shortened)
+            break
+        return kept
+
+    def _truncate_message_content(
+        self,
+        message: Dict[str, str],
+        max_tokens: int,
+    ) -> Optional[Dict[str, str]]:
+        """
+        Returns a copy of message whose content is cut from the middle to fit max_tokens.
+        Returns None when not even the message formatting fits.
+        """
+        if max_tokens <= 0:
+            return None
+        content = message.get("content", "") or ""
+        overhead = self.count_message_tokens({"role": message.get("role", ""), "content": ""})
+        budget = max_tokens - overhead
+        if budget <= 0:
+            return None
+
+        marker = "\n\n[... truncated to fit the model's context window ...]\n\n"
+        encoder = self._get_encoder()
+        if encoder:
+            tokens = encoder.encode(content)
+            marker_tokens = encoder.encode(marker)
+            if len(tokens) + len(marker_tokens) <= budget:
+                return dict(message)
+            keep = max(0, budget - len(marker_tokens))
+            head = keep // 2
+            tail = keep - head
+            head_text = encoder.decode(tokens[:head]) if head else ""
+            tail_text = encoder.decode(tokens[-tail:]) if tail else ""
+            new_content = f"{head_text}{marker}{tail_text}"
+        else:
+            # Character fallback: about 4 characters per token
+            keep_chars = max(0, budget * 4 - len(marker))
+            if len(content) <= keep_chars:
+                return dict(message)
+            head = keep_chars // 2
+            tail = keep_chars - head
+            new_content = f"{content[:head]}{marker}{content[-tail:] if tail else ''}"
+
+        if not new_content.strip():
+            return None
+        truncated = dict(message)
+        truncated["content"] = new_content
+        return truncated
 
     def _truncate_drop_middle(
         self,

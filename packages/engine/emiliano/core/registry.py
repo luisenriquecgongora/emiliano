@@ -111,7 +111,15 @@ class CapabilityRegistry:
             )
 
         installed_models = await self.ollama_mgr.list_installed_models()
-        best_model = self.ollama_mgr.select_best_model(installed_models)
+        # Honor models.local_model instead of discarding the configured preference and
+        # silently defaulting to whatever the keyword ranking picks (e.g. a 3B model).
+        configured_model = self.config.models.local_model
+        best_model = self.ollama_mgr.select_best_model(installed_models, configured_model)
+        if configured_model and best_model and best_model != configured_model:
+            logger.info(
+                f"[Registry] Configured local_model '{configured_model}' is not installed; "
+                f"using '{best_model}' instead."
+            )
 
         if not installed_models:
             return Capability(

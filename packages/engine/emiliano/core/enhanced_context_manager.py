@@ -255,6 +255,7 @@ class EnhancedContextManager(ContextWindowManager):
                 metadata.was_truncated = trunc_meta["was_truncated"]
                 metadata.truncated_count = trunc_meta["truncated_count"]
                 metadata.tokens_saved = trunc_meta["tokens_saved"]
+                metadata.newest_truncated = trunc_meta.get("newest_truncated", False)
 
                 return messages, metadata
 
@@ -267,6 +268,7 @@ class EnhancedContextManager(ContextWindowManager):
             tokens_saved=trunc_meta["tokens_saved"],
             was_truncated=trunc_meta["was_truncated"],
             was_summarized=False,
+            newest_truncated=trunc_meta.get("newest_truncated", False),
         )
 
         if self.config.context.metrics.log_truncation and metadata.was_truncated:

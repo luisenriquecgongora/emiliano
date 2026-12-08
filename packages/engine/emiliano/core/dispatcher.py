@@ -227,12 +227,14 @@ class ExecutionDispatcher:
         on_reasoning: Optional[Callable[[str], None]] = None,
         on_route_selected: Optional[Callable[[Capability], None]] = None,
         on_tool_call: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_notice: Optional[Callable[[Dict[str, Any]], None]] = None,
         timeout: float = 300.0,
         on_permission: Optional[Callable[[Dict, List[Dict]], Optional[str]]] = None,
         reasoning: Optional[bool] = None,
         isolate_workspace: bool = False,
         merge_on_success: bool = True,
         workspace: Optional[str] = None,
+        pet_context: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Capability, str]:
         """
         Executes the goal using the best viable candidate, falling back on recoverable failures.
@@ -316,6 +318,8 @@ class ExecutionDispatcher:
                 traced_chunk, traced_reasoning, on_route_selected, timeout, traced_permission, reasoning,
                 workspace=target_dir,
                 on_tool_call=on_tool_call,
+                on_notice=on_notice,
+                pet_context=pet_context,
             )
             if isolated:
                 if merge_on_success:
@@ -380,6 +384,8 @@ class ExecutionDispatcher:
         reasoning: Optional[bool] = None,
         workspace: Optional[str] = None,
         on_tool_call: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_notice: Optional[Callable[[Dict[str, Any]], None]] = None,
+        pet_context: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Capability, str]:
         candidates = await self.route_task(
             goal=goal,
@@ -440,15 +446,25 @@ class ExecutionDispatcher:
                                 f"saved {context_meta.tokens_saved} tokens"
                             )
 
+                        # Never let context truncation fail silently: the model may answer a
+                        # partial prompt as if it were complete. Surface it to the user.
+                        if context_meta.was_truncated:
+                            notice = self._context_notice(context_meta, candidate, model_id)
+                            logger.warning(f"[{candidate.display_name}] {notice['message']}")
+                            if on_notice:
+                                on_notice(notice)
+
                     if is_task:
                         active_ws = workspace or os.getcwd()
+                        mcp_obj = await self._mcp_tools(active_ws, pet_context=pet_context)
                         agent = DirectAgentLoop(
                             client=client,
                             model_id=model_id,
                             timeout=timeout,
-                            mcp=await self._mcp_tools(active_ws),
+                            mcp=mcp_obj,
                             guardrails=self.guardrails,
                             trace=trace,
+                            tool_policy=(pet_context or {}).get("tools"),
                         )
                         output = await agent.run(
                             goal=goal,
@@ -564,6 +580,36 @@ class ExecutionDispatcher:
                 last_error = e
 
         raise RuntimeError(f"All execution routes failed. Last error: {last_error}")
+
+    @staticmethod
+    def _context_notice(meta: Any, candidate: Capability, model_id: str) -> Dict[str, Any]:
+        """Builds a user-facing warning for a conversation that did not fit the model window."""
+        newest_truncated = bool(getattr(meta, "newest_truncated", False))
+        was_summarized = bool(getattr(meta, "was_summarized", False))
+        removed = max(0, getattr(meta, "original_count", 0) - getattr(meta, "truncated_count", 0))
+        if newest_truncated:
+            message = (
+                "Your latest message was longer than the model's context window and was shortened, "
+                "so part of it was not sent. Split large pastes into smaller messages, or raise "
+                "models.ollama_num_ctx in the Emiliano config."
+            )
+        elif was_summarized:
+            message = "Earlier messages were summarized to fit the model's context window."
+        elif removed:
+            message = f"{removed} earlier message(s) were removed to fit the model's context window."
+        else:
+            message = "The conversation was reduced to fit the model's context window."
+        return {
+            "level": "warning",
+            "code": "CONTEXT_TRUNCATED",
+            "message": message,
+            "truncated_count": removed,
+            "tokens_saved": getattr(meta, "tokens_saved", 0),
+            "newest_truncated": newest_truncated,
+            "was_summarized": was_summarized,
+            "model": model_id,
+            "route": candidate.display_name,
+        }
 
     @staticmethod
     def _record_attempt(trace: TaskTrace, candidate: Capability, started: float, model: Optional[str] = None,
@@ -743,9 +789,9 @@ class ExecutionDispatcher:
             self._mcp.close()
             self._mcp = None
 
-    async def _mcp_tools(self, workspace: str):
-        """The MCP manager for a tool task, or None when no MCP servers are configured. Servers start once and
-        keep running for later tasks; one that fails is reported in the logs and skipped."""
+    async def _mcp_tools(self, workspace: str, pet_context: Optional[Dict[str, Any]] = None):
+        """The MCP manager (or Pet-scoped ScopedMcpView) for a tool task, or None when no MCP servers
+        are configured. Servers start lazily on demand and idle servers are evicted via TTL."""
         servers = getattr(self.config, "mcp_servers", None)
         if not servers:
             return None
@@ -754,6 +800,21 @@ class ExecutionDispatcher:
             from ..mcp import McpManager
             self._mcp = McpManager(servers, cwd=workspace)
             atexit.register(self._mcp.close)
+        if hasattr(self._mcp, "evict_idle"):
+            self._mcp.evict_idle()
+
+        if pet_context and pet_context.get("mcp_server_ids") is not None:
+            wanted = [sid for sid in pet_context["mcp_server_ids"] if sid in servers]
+            if not wanted:
+                return None
+            await self._mcp.astart(server_names=wanted)
+            scoped = self._mcp.scoped_view(
+                server_names=wanted,
+                allow_patterns=pet_context.get("mcp_allow_tools") or [],
+                deny_patterns=pet_context.get("mcp_deny_tools") or [],
+            )
+            return scoped if scoped.tools else None
+
         await self._mcp.astart()
         return self._mcp if self._mcp.tools else None
 
