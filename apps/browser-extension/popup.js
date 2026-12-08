@@ -7,6 +7,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const extVersion = document.getElementById("ext-version");
   const activeTabSpan = document.getElementById("active-tab");
   const btnReconnect = document.getElementById("btn-reconnect");
+  const engineAlert = document.getElementById("engine-alert");
 
   extVersion.textContent = `v${extApi.runtime.getManifest().version}`;
 
@@ -20,17 +21,37 @@ document.addEventListener("DOMContentLoaded", async () => {
     activeTabSpan.textContent = "Unavailable";
   }
 
+  function updateStatusUI(isConnected) {
+    if (isConnected) {
+      statusBadge.textContent = "Connected";
+      statusBadge.className = "badge badge-online";
+      if (engineAlert) engineAlert.classList.add("hidden");
+    } else {
+      statusBadge.textContent = "Offline";
+      statusBadge.className = "badge badge-offline";
+      if (engineAlert) engineAlert.classList.remove("hidden");
+    }
+  }
+
   // Check badge text to reflect connection status
   if (actionApi && actionApi.getBadgeText) {
     actionApi.getBadgeText({}, (text) => {
-      if (text === "ON") {
-        statusBadge.textContent = "Connected";
-        statusBadge.className = "badge badge-online";
-      } else {
-        statusBadge.textContent = "Offline";
-        statusBadge.className = "badge badge-offline";
-      }
+      updateStatusUI(text === "ON");
     });
+  }
+
+  // Live probe to engine health endpoint
+  try {
+    fetch("http://127.0.0.1:8765/health", { cache: "no-store" })
+      .then((res) => {
+        if (res.ok) updateStatusUI(true);
+        else updateStatusUI(false);
+      })
+      .catch(() => {
+        updateStatusUI(false);
+      });
+  } catch (_) {
+    updateStatusUI(false);
   }
 
   btnReconnect.addEventListener("click", () => {
