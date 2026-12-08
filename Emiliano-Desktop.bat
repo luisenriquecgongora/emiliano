@@ -56,24 +56,33 @@ if errorlevel 1 ("%VENV%\Scripts\python.exe" -m pip install pyinstaller || goto 
 "%VENV%\Scripts\python.exe" "%ROOT%scripts\build_engine_sidecar.py" || goto :setup_failed
 
 :start
-rem The installed Emiliano app (or another engine) already uses the port: this engine could not start
-netstat -ano | findstr /r /c:":8765 .*LISTENING" >nul && goto :port_busy
 echo [Emiliano] Workspace: %WORKSPACE%
+netstat -ano | findstr /r /c:":8765 .*LISTENING" >nul && goto :engine_ready
 echo [Emiliano] Starting the engine in its own window (close it to stop the engine) ...
 start "Emiliano Engine" /d "%WORKSPACE%" "%EMILIANO%" server
+rem Wait up to 5 seconds for engine port 8765 to become active
+for /l %%i in (1,1,10) do (
+    netstat -ano | findstr /r /c:":8765 .*LISTENING" >nul && goto :engine_ready
+    timeout /t 1 /nobreak >nul
+)
+
+:engine_ready
+echo [Emiliano] Engine is online and ready on port 8765.
 rem The app uses that engine instead of starting its bundled copy
 set "EMILIANO_EXTERNAL_ENGINE=1"
-echo [Emiliano] Opening the desktop app. The first build compiles Rust and takes a few minutes.
+
+set "RELEASE_BIN=%ROOT%apps\desktop\src-tauri\target\release\emiliano-desktop.exe"
+if exist "%RELEASE_BIN%" (
+    echo [Emiliano] Opening Emiliano Desktop ...
+    start "" "%RELEASE_BIN%"
+    exit /b 0
+)
+
+echo [Emiliano] Opening desktop app in development mode ...
 call yarn workspace @emiliano/desktop tauri dev
 set "RC=%errorlevel%"
 if not "%RC%"=="0" pause
 exit /b %RC%
-
-:port_busy
-echo [Emiliano] Port 8765 is already in use: close the installed Emiliano app or any running
-echo [Emiliano] "emiliano server" window, then run this file again.
-pause
-exit /b 1
 
 :no_yarn
 echo [Emiliano] yarn not found. Install Node.js, then run: npm install -g yarn

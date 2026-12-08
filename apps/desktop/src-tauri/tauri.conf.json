@@ -4,9 +4,6 @@
   "version": "0.7.0",
   "identifier": "com.luisenriquecgongora.emiliano",
   "build": {
-    "beforeDevCommand": "yarn dev",
-    "beforeBuildCommand": "yarn build",
-    "devUrl": "http://localhost:5173",
     "frontendDist": "../dist"
   },
   "app": {
@@ -15,13 +12,14 @@
       {
         "label": "dock",
         "title": "Emiliano",
-        "width": 420,
-        "height": 780,
+        "url": "index.html",
+        "width": 460,
+        "height": 850,
         "minWidth": 360,
         "minHeight": 480,
         "decorations": false,
         "transparent": true,
-        "alwaysOnTop": false,
+        "alwaysOnTop": true,
         "resizable": true,
         "shadow": false
       },

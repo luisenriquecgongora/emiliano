@@ -78,6 +78,7 @@ fn place_windows(app: &AppHandle) -> tauri::Result<()> {
             eprintln!("[place_windows] Clamping dock to primary screen: x={}, y={}, size={}x{}", x, y, size.width, size.height);
             let _ = dock.set_position(PhysicalPosition::new(x, y));
         }
+        let _ = dock.set_always_on_top(true);
         let _ = dock.show();
         let _ = dock.unminimize();
         let _ = dock.set_focus();
@@ -162,6 +163,7 @@ fn toggle_dock(app: &AppHandle) {
         let _ = dock.hide();
         return;
     }
+    let _ = dock.set_always_on_top(true);
     let _ = dock.show();
     let _ = dock.unminimize();
     let _ = dock.set_focus();

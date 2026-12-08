@@ -66,6 +66,27 @@ export const coworkApi = {
     }
   },
 
+  launchJobHunter: async (): Promise<{ launched: boolean; type?: string; path?: string }> => {
+    try {
+      const res = await fetch(`${ENGINE_HTTP_URL}/api/job-hunter/launch`, { method: 'POST' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    } catch (e) {
+      console.warn('[coworkApi] launchJobHunter failed:', e);
+      return { launched: false };
+    }
+  },
+
+  getJobHunterStatus: async (): Promise<{ installed: boolean; running: boolean; total_applications?: number; active_pipeline?: number }> => {
+    try {
+      const res = await fetch(`${ENGINE_HTTP_URL}/api/job-hunter/status`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    } catch (e) {
+      return { installed: false, running: false };
+    }
+  },
+
   listWindows: async (): Promise<DesktopWindow[]> => {
     const res = await fetch(`${ENGINE_HTTP_URL}/api/cowork/windows`);
     if (!res.ok) throw new Error(`Failed to list windows: ${res.status}`);
