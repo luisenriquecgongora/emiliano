@@ -346,6 +346,66 @@ class ModerationGuardrail(BaseGuardrail):
         return GuardrailVerdict(guardrail_name=self.name, allowed=True, action="allow")
 
 
+class SafetyGuardrail(BaseGuardrail):
+    """
+    Opt-in semantic safety & prompt-injection classifier backed by NVIDIA Nemotron SafetyGuard
+    (via NVIDIA NIM / OpenAI-compatible HTTP endpoint) with zero-latency local fallback (JEF-6AF80E6A).
+    """
+
+    name: str = "nemotron_safetyguard"
+
+    def __init__(
+        self,
+        base_url: str = "https://integrate.api.nvidia.com/v1",
+        model: str = "nvidia/nemotron-safetyguard",
+        api_key: Optional[str] = None,
+        enabled: bool = False,
+        timeout: float = 5.0,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+        self.enabled = enabled
+        self.timeout = timeout
+
+    def _classify_remote(self, text: str) -> Optional[GuardrailVerdict]:
+        if not self.enabled or not self.api_key:
+            return None
+        try:
+            import httpx
+            res = httpx.post(
+                f"{self.base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": text[:4000]}],
+                    "max_tokens": 64,
+                    "temperature": 0.0,
+                },
+                timeout=self.timeout,
+            )
+            res.raise_for_status()
+            reply = (res.json().get("choices", [{}])[0].get("message", {}).get("content") or "").lower()
+            if "unsafe" in reply:
+                return GuardrailVerdict(
+                    guardrail_name=self.name,
+                    allowed=False,
+                    action="block",
+                    reason="Flagged unsafe by Nemotron SafetyGuard",
+                    details={"raw_verdict": reply[:200]},
+                )
+            return GuardrailVerdict(guardrail_name=self.name, allowed=True, action="allow")
+        except Exception as e:
+            logger.debug(f"[{self.name}] Remote safety classification skipped ({e}); falling back to baseline.")
+            return None
+
+    def check_input(self, text: str) -> GuardrailVerdict:
+        if not text or not self.enabled:
+            return GuardrailVerdict(guardrail_name=self.name, allowed=True, action="allow")
+        verdict = self._classify_remote(text)
+        return verdict or GuardrailVerdict(guardrail_name=self.name, allowed=True, action="allow")
+
+
 class GuardrailPipeline:
     """
     Orchestrates sequential guardrail execution across inputs, tool calls, and outputs.

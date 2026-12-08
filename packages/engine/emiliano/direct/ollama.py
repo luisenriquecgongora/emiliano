@@ -273,3 +273,58 @@ class OllamaManager:
                     return m
 
         return installed_models[0]
+
+    async def embed(
+        self,
+        model: str,
+        texts: Union[str, List[str]],
+        dimensions: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> List[List[float]]:
+        """
+        Generates vector embeddings using Ollama's /api/embed endpoint (works with
+        qwen3-embedding, bge-m3, snowflake-arctic-embed2, nomic-embed-text).
+        """
+        payload: Dict[str, object] = {
+            "model": model.removeprefix("ollama/"),
+            "input": texts,
+        }
+        if dimensions is not None:
+            payload["dimensions"] = dimensions
+        async with httpx.AsyncClient(timeout=timeout or max(self.timeout, 30.0)) as client:
+            res = await client.post(f"{self.base_url}/api/embed", json=payload)
+            res.raise_for_status()
+            data = res.json()
+            embeddings = data.get("embeddings")
+            if isinstance(embeddings, list):
+                return embeddings
+            single = data.get("embedding")
+            if isinstance(single, list):
+                return [single]
+            return []
+
+    @staticmethod
+    def resolve_num_ctx(
+        model: str,
+        default_num_ctx: int = 8192,
+        overrides: Optional[Dict[str, int]] = None,
+        vram_bytes: int = 0,
+    ) -> int:
+        """
+        Resolves the context window for a local Ollama model.
+        Hybrid Mamba-2 MoE models (e.g. nemotron-3.5-lightning) use much smaller KV caches
+        than dense Transformers and safely scale to 32K on 24GB+ VRAM GPUs unless overridden.
+        """
+        clean = model.lower().removeprefix("ollama/")
+        if overrides:
+            for key, val in overrides.items():
+                k_clean = key.lower().removeprefix("ollama/")
+                if k_clean == clean or clean.startswith(f"{k_clean}:"):
+                    return int(val)
+        gb = 1024 * 1024 * 1024
+        if "nemotron-3.5-lightning" in clean or "qwen3-coder:30b" in clean:
+            if vram_bytes >= 22 * gb:
+                return max(default_num_ctx, 32768)
+        elif "nemotron-3-nano" in clean and vram_bytes >= 8 * gb:
+            return max(default_num_ctx, 16384)
+        return default_num_ctx

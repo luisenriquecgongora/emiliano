@@ -48,6 +48,17 @@ class ContextConfig(BaseModel):
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
 
 
+class ModelRolesConfig(BaseModel):
+    """Optional task-role specialist model assignments (JEF-6AF80E6A)."""
+    agent_exec: Optional[str] = None      # e.g. "ollama/nemotron-3.5-lightning" | "ollama/qwen3:8b"
+    coding: Optional[str] = None          # e.g. "ollama/qwen3-coder:30b" | "ollama/devstral:24b"
+    embed: Optional[str] = None           # e.g. "ollama/qwen3-embedding:4b" | "nim/nvidia/nemotron-3.5-embed-8b"
+    rerank: Optional[str] = None          # e.g. "nim/nvidia/nemotron-3.5-rerank-8b"
+    parse_ocr: Optional[str] = None       # e.g. "nim/nvidia/nemotron-3.5-parse" | "ollama/glm-ocr"
+    vision_gui: Optional[str] = None      # e.g. "ollama/gemma4:12b" | "ollama/ui-tars"
+    guardrail: Optional[str] = None       # e.g. "nim/nvidia/nemotron-safetyguard"
+
+
 class ModelConfig(BaseModel):
     default_provider: str = "ollama"  # "ollama" | "anthropic" | "openai" | "deepseek" | "gemini"
     ollama_base_url: str = "http://localhost:11434"
@@ -59,6 +70,13 @@ class ModelConfig(BaseModel):
     # fits the conversation into. Without it Ollama uses its small server default and silently drops
     # the start of longer prompts. Larger values use more memory (KV cache); raise it if you have VRAM.
     ollama_num_ctx: int = 8192
+    # Per-model context window overrides (e.g. hybrid Mamba-2 MoE models like nemotron-3.5-lightning
+    # run 32K comfortably on 24GB GPUs without dense Transformer KV-cache blowup).
+    model_num_ctx: Dict[str, int] = Field(default_factory=dict)
+    # Optional NVIDIA NIM / OpenAI-compatible specialist microservice base URL.
+    nvidia_nim_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_nim_api_key: Optional[str] = None
+    roles: ModelRolesConfig = Field(default_factory=ModelRolesConfig)
     # Load the local model when the engine or chat starts, so the first reply does not wait ~15 s for it.
     # It then holds memory (VRAM) even if you never chat locally; set false to load on first use instead.
     preload_local_model: bool = True
