@@ -26,30 +26,33 @@ flowchart LR
     user["👤 User<br/>types a request"] --> desktop
     subgraph desktop["Desktop app · apps/desktop · Tauri + React"]
         direction TB
-        ui["Chats, Dock, HUD overlay<br/>src/renderer"]
+        ui["Chats, Left-Bar Pets, Dock, HUD<br/>src/renderer (Dock, PetsGalleryView)"]
     end
     desktop -.->|starts the engine as a sidecar process| engine
-    desktop <-->|"WebSockets on 127.0.0.1:8765<br/>/api/chat: chats, permission prompts<br/>/ws: tasks, typed by packages/protocol"| server
+    desktop <-->|"WebSockets on 127.0.0.1:8765<br/>/api/chat & /api/pets: chats, pets, approvals<br/>/ws: tasks, typed by packages/protocol"| server
     subgraph engine["Engine · packages/engine · Python"]
         direction TB
         server["Server<br/>emiliano/server · FastAPI"]
+        pets["PetManager & SkillManager<br/>core/pets.py · core/skills.py<br/>.agents/pets/PET.md"]
         disp["ExecutionDispatcher<br/>emiliano/core"]
-        hist[("History<br/>SQLite: chats, messages")]
+        hist[("History<br/>SQLite: chats (pet_id), messages")]
         traces[("Traces<br/>SQLite: one record per task")]
         cowork["Cowork<br/>see and operate windows"]
         evals["Evals<br/>emiliano/evals"]
+        server --> pets
+        pets --> disp
         server --> disp
         server --> hist
         server --> cowork
         disp --> traces
         evals --> disp
     end
-    disp --> direct["Direct models<br/>emiliano/direct"]
+    disp --> direct["Direct & Specialist models<br/>emiliano/direct (hardware, ollama, specialists)"]
     disp --> harn["Agent harnesses<br/>emiliano/harnesses"]
-    direct --> ollama["Ollama<br/>local models"]
-    direct --> apis["Cloud model APIs<br/>through litellm"]
+    direct --> ollama["Ollama<br/>local models (Nemotron, Qwen3, Devstral)"]
+    direct --> apis["Cloud & NVIDIA NIM APIs<br/>litellm · embed · rerank · safetyguard"]
     harn --> agents["Claude Code · Codex · OpenCode · Antigravity<br/>installed CLIs"]
-    direct --> mcp["MCP host<br/>emiliano/mcp"]
+    direct --> mcp["Scoped MCP host<br/>emiliano/mcp (ScopedMcpView, TTL, search)"]
     mcp --> mcpsrv["MCP servers<br/>config mcp_servers, stdio"]
     harn -.->|same servers via ACP session/new| mcpsrv
     cowork --> screen["🖱️ Other windows<br/>mouse, keyboard, screen"]
@@ -61,7 +64,7 @@ flowchart LR
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
     classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
     class user input
-    class ui,server,disp,cowork,direct,harn,cli,evals,mcp ours
+    class ui,server,pets,disp,cowork,direct,harn,cli,evals,mcp ours
     class hist,traces output
     class ollama,apis,agents,mcpsrv external
     class screen risk
