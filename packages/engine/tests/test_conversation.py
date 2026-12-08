@@ -109,6 +109,31 @@ class TestThinkOption(unittest.TestCase):
         self.assertNotIn("think", mock.call_args.kwargs)
 
 
+class TestContextNotice(unittest.TestCase):
+    def test_truncation_notice_is_forwarded_to_the_user(self):
+        dispatcher = ExecutionDispatcher()
+        notices = []
+
+        async def fake_stream(self_client, **kwargs):
+            yield "ok"
+
+        async def fake_manage(msgs, model_id, include_persistent=True):
+            return msgs, SimpleNamespace(
+                was_summarized=False, was_truncated=True, newest_truncated=True,
+                original_count=3, truncated_count=1, tokens_saved=900,
+            )
+
+        with patch.object(dispatcher, "route_task", new_callable=AsyncMock, return_value=[OLLAMA]), \
+                patch.object(UnifiedLLMClient, "stream_completion", fake_stream), \
+                patch.object(dispatcher.context_manager, "manage_context", side_effect=fake_manage):
+            asyncio.run(dispatcher.execute_task("hi", on_notice=notices.append))
+
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["code"], "CONTEXT_TRUNCATED")
+        self.assertTrue(notices[0]["newest_truncated"])
+        self.assertIn("shortened", notices[0]["message"])
+
+
 class TestDiscoveryCache(unittest.TestCase):
     def test_discovery_is_reused_then_refreshed(self):
         dispatcher = ExecutionDispatcher()

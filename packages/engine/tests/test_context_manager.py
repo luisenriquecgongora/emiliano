@@ -202,6 +202,53 @@ class TestContextWindowManager:
         assert tokens <= 400  # Should respect effective limit
 
 
+class TestNewestMessageSurvives:
+    """Dropping the user's latest message silently made the model reply to nothing."""
+
+    def test_oversized_latest_message_is_shortened_not_dropped(self):
+        manager = ContextWindowManager(max_tokens=1000, reserve_tokens=100, safety_margin=0.85)
+        messages = [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "older message"},
+            {"role": "assistant", "content": "older answer"},
+            {"role": "user", "content": "question " + "x" * 20000},
+        ]
+
+        truncated, metadata = manager.truncate_history(messages, "anthropic/claude-3-7-sonnet")
+
+        assert metadata["was_truncated"] is True
+        assert metadata["newest_truncated"] is True
+        users = [m for m in truncated if m["role"] == "user"]
+        assert users, "the newest user message was dropped"
+        assert users[-1]["content"].startswith("question ")
+        assert "truncated to fit" in users[-1]["content"]
+        assert manager.count_messages_tokens(truncated) <= int(1000 * 0.85) - 100
+
+    def test_latest_message_kept_while_old_messages_fall_out(self):
+        manager = ContextWindowManager(max_tokens=200, reserve_tokens=20, safety_margin=0.85)
+        messages = [{"role": "system", "content": "sys"}]
+        messages += [{"role": "user", "content": f"old {i} " + "x" * 200} for i in range(10)]
+        messages.append({"role": "user", "content": "latest question"})
+
+        truncated, metadata = manager.truncate_history(messages, "anthropic/claude-3-7-sonnet")
+
+        assert metadata["newest_truncated"] is False
+        assert truncated[-1]["content"] == "latest question"
+
+    def test_latest_message_kept_when_system_context_is_huge(self):
+        manager = ContextWindowManager(max_tokens=400, reserve_tokens=20, safety_margin=1.0)
+        messages = [
+            {"role": "system", "content": "S" * 4000},
+            {"role": "user", "content": "actual question"},
+        ]
+
+        truncated, metadata = manager.truncate_history(messages, "anthropic/claude-3-7-sonnet")
+
+        assert metadata["newest_truncated"] is False
+        assert truncated[-1]["content"] == "actual question"
+        assert manager.count_messages_tokens(truncated) <= 380
+
+
 class TestOfflineTokenizer:
     """Token counting must work without internet access (local-first use)."""
 

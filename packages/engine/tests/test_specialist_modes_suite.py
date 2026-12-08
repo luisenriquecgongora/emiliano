@@ -172,19 +172,19 @@ class TestSpecialistModesSuite:
         assert "key_parity" in cfg["preferred_skills"]
 
     def test_16_all_15_modes_in_api_modes_endpoint(self, test_client):
-        """Verifies that GET /api/modes returns all 15 modes with correct categories."""
+        """Verifies that GET /api/modes returns all registered modes with correct categories."""
         resp = test_client.get("/api/modes")
         assert resp.status_code == 200
         data = resp.json()
         modes = {m["id"]: m for m in data["modes"]}
 
-        all_15_ids = [
+        all_mode_ids = [
             "auto", "financial", "fnb_menu", "concierge", "inventory",
             "shifts", "marketing", "outreach", "reviews", "retention",
-            "compliance", "coding", "design", "translator", "antigravity"
+            "compliance", "coding", "design", "translator", "job_hunter", "antigravity"
         ]
-        assert len(modes) == 15
-        for mid in all_15_ids:
+        assert len(modes) == len(all_mode_ids)
+        for mid in all_mode_ids:
             assert mid in modes
             assert "category" in modes[mid]
             assert "badge" in modes[mid]
