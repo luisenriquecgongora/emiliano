@@ -28,7 +28,13 @@ function ensureDir(dir) {
 }
 
 function copyFile(src, dest) {
-  fs.copyFileSync(src, dest);
+  try {
+    fs.copyFileSync(src, dest);
+  } catch (err) {
+    // Fallback if copyfile has OS-level file lock / EPERM on Windows
+    const content = fs.readFileSync(src);
+    fs.writeFileSync(dest, content);
+  }
 }
 
 function copyDir(src, dest) {

@@ -254,8 +254,18 @@ async function handleCommand(msg) {
       case "start_recording":
         result = await startRecording(params);
         break;
+      case "test_bg_fetch":
+        {
+          const t0 = Date.now();
+          const r = await fetch("http://127.0.0.1:8000/health");
+          result = { ok: r.ok, status: r.status, elapsed: Date.now() - t0, body: await r.json() };
+        }
+        break;
       case "stop_recording":
         result = await stopRecording(params);
+        break;
+      case "inspect_page":
+        result = await inspectPage(params);
         break;
       case "reload_extension":
         sendReply({ id, result: { status: "reloading" }, status: "ok" });
@@ -499,6 +509,132 @@ async function clickByText(params) {
     args: [text, tag]
   });
   return res ? res.result : false;
+}
+
+async function inspectPage(params) {
+  const tab = await resolveTab(params.targetUrlMatch);
+  if (!tab) throw new Error("No matching browser tab found.");
+
+  const [res] = await extApi.scripting.executeScript({
+    target: { tabId: tab.id },
+    world: "MAIN",
+    func: async (op, data) => {
+      try {
+        if (op === "run_diagnostics") {
+          const report = {};
+          const token = localStorage.getItem("token-taki");
+
+          // 1. Test Tasador local via localhost
+          try {
+            const t0 = Date.now();
+            const rLocalhost = await fetch("http://localhost:8000/health", { signal: AbortSignal.timeout(3000) });
+            report.localhostHealth = { ok: rLocalhost.ok, status: rLocalhost.status, elapsed: Date.now() - t0, body: await rLocalhost.json() };
+          } catch (e) {
+            report.localhostHealth = { error: e.name, message: e.message };
+          }
+
+          // 2. Test Tasador local via 127.0.0.1
+          try {
+            const t0 = Date.now();
+            const r127 = await fetch("http://127.0.0.1:8000/health", { signal: AbortSignal.timeout(3000) });
+            report.ip127Health = { ok: r127.ok, status: r127.status, elapsed: Date.now() - t0, body: await r127.json() };
+          } catch (e) {
+            report.ip127Health = { error: e.name, message: e.message };
+          }
+
+          // 3. Test APIBase equipment list
+          try {
+            const headers = { Authorization: `Bearer ${token}` };
+            const rEquip = await fetch("https://api-takient.onrender.com/client/equipment", { headers, signal: AbortSignal.timeout(5000) });
+            const data = await rEquip.json();
+            const items = (data.data || data || []);
+            const sofa = items.find(i => (i.name || "").includes("KLIPPAN") || (i.name || "").includes("sofa"));
+            report.equipmentItem = sofa ? {
+              _id: sofa._id,
+              name: sofa.name,
+              mediaIds: sofa.mediaIds,
+              managedMediaCount: sofa.managedMedia ? sofa.managedMedia.length : 0,
+              photosCount: sofa.photos ? sofa.photos.length : 0,
+              firstManagedMedia: sofa.managedMedia ? sofa.managedMedia[0] : null,
+              firstPhoto: sofa.photos ? sofa.photos[0] : null,
+            } : null;
+
+            // 4. Test GetEquipmentMediaContent if sofa found
+            if (sofa && sofa.managedMedia && sofa.managedMedia.length > 0) {
+              const mediaId = sofa.managedMedia[0]._id;
+              const contentUrl = `https://api-takient.onrender.com/client/equipment/${sofa._id}/media/${mediaId}/content`;
+              const t0 = Date.now();
+              const rContent = await fetch(contentUrl, { headers, signal: AbortSignal.timeout(5000) });
+              report.mediaContentTest = {
+                url: contentUrl,
+                ok: rContent.ok,
+                status: rContent.status,
+                contentType: rContent.headers.get("content-type"),
+                elapsed: Date.now() - t0,
+              };
+            }
+          } catch (e) {
+            report.equipmentFetchError = { error: e.name, message: e.message };
+          }
+
+          return report;
+        }
+        if (op === "test_appraise_call") {
+          const start = Date.now();
+          const form = new FormData();
+          const dummy = new Blob(["fake image bytes"], { type: "image/jpeg" });
+          form.append("images", dummy, "test.jpg");
+          form.append("context", JSON.stringify({ locale: "en", currency: "PLN", search_prices: false }));
+          const r = await fetch("http://127.0.0.1:8000/v1/identify", { method: "POST", body: form });
+          const json = await r.json();
+          return { ok: r.ok, status: r.status, elapsed: Date.now() - start, data: json };
+        }
+        if (op === "get_state") {
+          return {
+            url: window.location.href,
+            localStorage: { ...window.localStorage },
+          };
+        }
+        if (op === "test_live_appraise_from_page") {
+          const token = localStorage.getItem("token-taki");
+          const headers = { Authorization: `Bearer ${token}`, "X-Business-Id": "69ca4850715529f18d18727a" };
+          // 1. Fetch 1 photo
+          const contentUrl = "https://api-takient.onrender.com/client/equipment/6b04793f51761f011b58ff51/media/6b0479f751761f011b590ada/content";
+          const cr = await fetch(contentUrl, { headers });
+          const blob = await cr.blob();
+
+          // 2. Build form
+          const form = new FormData();
+          form.append("images", blob, "sofa.webp");
+          form.append("context", JSON.stringify({
+            locale: "en",
+            currency: "PLN",
+            hint: "IKEA KLIPPAN 2-seat sofa",
+            search_prices: false
+          }));
+
+          // 3. Post to local Tasador
+          const t0 = Date.now();
+          try {
+            const tr = await fetch("http://localhost:8000/v1/identify", {
+              method: "POST",
+              body: form,
+              signal: AbortSignal.timeout(2000)
+            });
+            const tjson = await tr.json();
+            return { ok: tr.ok, status: tr.status, elapsed: Date.now() - t0, result: tjson.best };
+          } catch (e) {
+            return { error: e.name, message: e.message, elapsed: Date.now() - t0 };
+          }
+        }
+        return { unknownOp: op };
+      } catch (e) {
+        return { errorName: e.name, errorMessage: e.message, errorStack: e.stack };
+      }
+    },
+    args: [params.op, params.data]
+  });
+  return res ? res.result : null;
 }
 
 // ---------------------------------------------------------------------------
