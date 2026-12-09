@@ -1,31 +1,22 @@
 import React, { useMemo, useState } from 'react';
 import {
-  BookOpen,
-  Briefcase,
   CheckCircle2,
-  Code2,
-  Compass,
   Cpu,
-  GraduationCap,
-  Languages,
   Layers,
   MessageSquare,
   PawPrint,
   Plug,
   Plus,
-  Receipt,
   RefreshCw,
   Search,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Target,
-  TrendingUp,
   Wrench,
   X,
 } from 'lucide-react';
 import { petsApi, type ModelChoice, type PetItem } from './chats';
+import { PET_FACE_OPTIONS, PetFaceIcon } from './PetFaceIcon';
 
 const PET_CATEGORIES = [
   { id: 'all', label: 'All Pets' },
@@ -76,33 +67,8 @@ const ACCENT_STYLES: Record<string, { badge: string; ring: string; chip: string 
   },
 };
 
-export function renderPetAvatar(avatar: string, className = 'w-4 h-4') {
-  switch (avatar) {
-    case 'owl':
-      return <GraduationCap className={className} />;
-    case 'trending-up':
-      return <TrendingUp className={className} />;
-    case 'target':
-      return <Target className={className} />;
-    case 'code':
-      return <Code2 className={className} />;
-    case 'languages':
-      return <Languages className={className} />;
-    case 'briefcase':
-      return <Briefcase className={className} />;
-    case 'shield':
-      return <Shield className={className} />;
-    case 'receipt':
-      return <Receipt className={className} />;
-    case 'cpu':
-      return <Cpu className={className} />;
-    case 'compass':
-      return <Compass className={className} />;
-    case 'book':
-      return <BookOpen className={className} />;
-    default:
-      return <PawPrint className={className} />;
-  }
+export function renderPetAvatar(avatar: string, className = 'w-8 h-8') {
+  return <PetFaceIcon avatar={avatar} className={className} />;
 }
 
 interface PetsGalleryViewProps {
@@ -136,6 +102,7 @@ export default function PetsGalleryView({
   >(null);
   const [showCreate, setShowCreate] = useState(false);
   const [createName, setCreateName] = useState('');
+  const [createAvatar, setCreateAvatar] = useState('bunny');
   const [createTagline, setCreateTagline] = useState('');
   const [createCategory, setCreateCategory] = useState('custom');
   const [createSkills, setCreateSkills] = useState('');
@@ -177,6 +144,7 @@ export default function PetsGalleryView({
         short_label: createName.trim().slice(0, 20),
         tagline: createTagline.trim() || 'Custom specialist companion',
         category: createCategory,
+        avatar: createAvatar,
         skills: skillList,
         system_prompt: createPrompt.trim() || `You are ${createName.trim()}, a helpful specialized companion.`,
         recommended_models: createLocalModel.trim()
@@ -185,6 +153,7 @@ export default function PetsGalleryView({
       });
       setShowCreate(false);
       setCreateName('');
+      setCreateAvatar('bunny');
       setCreateTagline('');
       setCreateSkills('');
       setCreatePrompt('');
@@ -363,8 +332,8 @@ export default function PetsGalleryView({
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className={`p-2 rounded-lg border shrink-0 ${style.badge}`}>
-                            {renderPetAvatar(pet.avatar, 'w-4 h-4')}
+                          <div className={`p-1 rounded-xl border shrink-0 ${style.badge}`}>
+                            {renderPetAvatar(pet.avatar, 'w-9 h-9')}
                           </div>
                           <div className="min-w-0">
                             <div className="text-xs font-bold text-slate-100 truncate">{pet.name}</div>
@@ -443,9 +412,18 @@ export default function PetsGalleryView({
         {inspectedPet && (
           <div className="w-80 xl:w-96 shrink-0 border-l border-slate-800 bg-slate-950/90 flex flex-col min-h-0 overflow-hidden">
             <div className="px-3.5 py-3 border-b border-slate-800 flex items-start justify-between gap-2 shrink-0">
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-white truncate">{inspectedPet.name}</div>
-                <div className="text-[10px] text-slate-400 mt-0.5">{inspectedPet.tagline}</div>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`p-1 rounded-xl border shrink-0 ${
+                    (ACCENT_STYLES[inspectedPet.accent_color] || ACCENT_STYLES.cyan).badge
+                  }`}
+                >
+                  {renderPetAvatar(inspectedPet.avatar, 'w-9 h-9')}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white truncate">{inspectedPet.name}</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">{inspectedPet.tagline}</div>
+                </div>
               </div>
               <button
                 type="button"
@@ -794,6 +772,30 @@ export default function PetsGalleryView({
                 placeholder="e.g. Data Owl — SQL Analyst"
                 className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-cyan-500"
               />
+            </div>
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-1.5">Pet Face</label>
+              <div className="grid grid-cols-6 gap-1.5">
+                {PET_FACE_OPTIONS.map((opt) => {
+                  const selected = createAvatar === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setCreateAvatar(opt.id)}
+                      title={opt.species}
+                      className={`flex flex-col items-center justify-center p-1.5 rounded-xl border transition-all cursor-pointer ${
+                        selected
+                          ? 'bg-violet-500/20 border-violet-400 ring-1 ring-violet-400/50'
+                          : 'bg-slate-950/80 border-slate-800 hover:border-slate-600'
+                      }`}
+                    >
+                      <PetFaceIcon avatar={opt.id} className="w-7 h-7" />
+                      <span className="text-[9px] text-slate-300 mt-0.5 truncate max-w-full">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
