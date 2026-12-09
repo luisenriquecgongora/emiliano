@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.0](https://github.com/luisenriquecgongora/emiliano/compare/v0.7.0...v0.8.0) (2026-12-09)
+
+
+### Features
+
+* **core:** [JEF-C287058C] add pets & scoped mcp ([c84c252](https://github.com/luisenriquecgongora/emiliano/commit/c84c252798b31437449935bb3dc3de59630a1e03))
+* **core:** [JEF-C287058C] seed thesis maker pet ([4c63510](https://github.com/luisenriquecgongora/emiliano/commit/4c63510f40ea597892382ee80df164aad87fb96a))
+* **core:** [JEF-C287058C] seed tier-1 pets ([9f3be85](https://github.com/luisenriquecgongora/emiliano/commit/9f3be85a8003c77406c90ab1d13876b783e9f4f4))
+* **core:** [JEF-C287058C] seed tier-2 pets ([2325b6f](https://github.com/luisenriquecgongora/emiliano/commit/2325b6f7f98cf87de3a6790130dfde5c10871966))
+* **core:** update context, registry & dispatcher ([67ca599](https://github.com/luisenriquecgongora/emiliano/commit/67ca5998a94fd5224d348683624e70a95c76997f))
+* **cowork:** update browser extension popup ui ([b941491](https://github.com/luisenriquecgongora/emiliano/commit/b94149133e2924db4d999ace23682d5ac58896e2))
+* **cowork:** update browser extension scripts ([1557603](https://github.com/luisenriquecgongora/emiliano/commit/15576030fceb082e920a1e3d992bd83b45af2bce))
+* **desktop:** [JEF-C287058C] add left-bar pets ui ([dd9213b](https://github.com/luisenriquecgongora/emiliano/commit/dd9213be98299b58f328817ca1db8858805fe79f))
+* **desktop:** add cute pet-face avatar icons ([3c68a6c](https://github.com/luisenriquecgongora/emiliano/commit/3c68a6c2a941c90508b5c4bb13db29dc03bab895))
+* **direct:** [JEF-6AF80E6A] add specialist models ([40be1df](https://github.com/luisenriquecgongora/emiliano/commit/40be1dfcdb2a22b52bb666361e1aec8eeabd3a05))
+* **server:** [JEF-C287058C] add pets api & store ([6a5d254](https://github.com/luisenriquecgongora/emiliano/commit/6a5d254157747bed7f3d06c0d6d3f2461d621313))
+
 ## [0.7.0](https://github.com/luisenriquecgongora/emiliano/compare/v0.6.0...v0.7.0) (2026-11-24)
 
 
