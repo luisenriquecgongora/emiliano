@@ -13,8 +13,10 @@ Where things are:
 - Data dir: %APPDATA%\\com.plaatoos.brainito on Windows (Tauri's app data folder), the platform equivalent
   elsewhere.
 
-Chat goes through Brainito's OpenAI-compatible /v1/chat/completions (Server-Sent Events), which Brainito
-forwards to Ollama along with `options` (num_ctx, sampling).
+Brainito serves Ollama's own API under /ollama/api/* (its "pass-through"): requests and replies are exactly
+Ollama's, so options such as num_ctx, think and keep_alive, images and native tool calls behave the same as with
+Ollama directly, and Brainito records the run. Emiliano uses it for chat and read-only queries when it is there.
+Older Brainito versions without it get chat through the OpenAI-compatible /v1/chat/completions instead.
 """
 
 from __future__ import annotations
@@ -73,6 +75,7 @@ class BrainitoGateway:
         self._url = url.rstrip("/") if url else None
         self.transport = transport  # tests swap in a fake Brainito
         self._availability: Optional[Tuple[float, bool]] = None
+        self._passthrough: Optional[bool] = None  # whether this Brainito serves /ollama/api/*
         self.last_usage: Optional[Dict[str, int]] = None
 
     @classmethod
@@ -119,7 +122,12 @@ class BrainitoGateway:
             return None
         return value if _TOKEN_RE.fullmatch(value) else None
 
-    def _headers(self) -> Dict[str, str]:
+    @property
+    def ollama_url(self) -> str:
+        """Base URL of Brainito's Ollama pass-through: Ollama's API paths go after it (/api/chat, ...)."""
+        return f"{self.url}/ollama"
+
+    def headers(self) -> Dict[str, str]:
         token = self.token()
         if not token:
             raise BrainitoUnavailable(f"Brainito's access key was not found in {self.data_dir}")
@@ -144,7 +152,19 @@ class BrainitoGateway:
             except (httpx.HTTPError, ValueError):
                 ok = False
         self._availability = (now, ok)
+        self._passthrough = None  # checked again for the Brainito that answered
         return ok
+
+    async def has_passthrough(self) -> bool:
+        """True when this Brainito serves Ollama's API under /ollama (checked once per availability check)."""
+        if self._passthrough is None:
+            try:
+                async with self._client(3.0) as client:
+                    res = await client.get(f"{self.ollama_url}/api/version", headers=self.headers())
+                    self._passthrough = res.status_code == 200
+            except (httpx.HTTPError, BrainitoUnavailable):
+                self._passthrough = False
+        return self._passthrough
 
     def mark_unavailable(self) -> None:
         self._availability = (time.monotonic(), False)
@@ -188,7 +208,7 @@ class BrainitoGateway:
                 yield pair
 
     async def _stream_chat_once(self, payload: Dict[str, Any], timeout: float) -> AsyncGenerator[Tuple[str, str], None]:
-        headers = self._headers()
+        headers = self.headers()
         tool_calls: Dict[int, Dict[str, str]] = {}
         try:
             # The read timeout applies per streamed chunk, so a model that takes long to load is still waited for
@@ -247,7 +267,7 @@ class BrainitoGateway:
     async def delete(self, model: str) -> bool:
         try:
             async with self._client(30.0) as client:
-                res = await client.request("DELETE", f"{self.url}/api/models/delete", headers=self._headers(),
+                res = await client.request("DELETE", f"{self.url}/api/models/delete", headers=self.headers(),
                                            json={"name": model.removeprefix("ollama/")})
                 return res.status_code == 200
         except (httpx.HTTPError, BrainitoUnavailable) as e:
@@ -257,7 +277,7 @@ class BrainitoGateway:
     async def pull_stream(self, model: str) -> AsyncGenerator[Dict[str, Any], None]:
         """Download progress, in Ollama's /api/pull format, which Brainito passes through."""
         async with self._client(None) as client:
-            async with client.stream("POST", f"{self.url}/api/models/pull", headers=self._headers(),
+            async with client.stream("POST", f"{self.url}/api/models/pull", headers=self.headers(),
                                      json={"name": model.removeprefix("ollama/")}) as res:
                 if res.status_code != 200:
                     err = (await res.aread()).decode("utf-8", errors="replace")
@@ -272,7 +292,7 @@ class BrainitoGateway:
     async def _post_ok(self, path: str, body: Dict[str, Any], timeout: float) -> bool:
         try:
             async with self._client(timeout) as client:
-                res = await client.post(f"{self.url}{path}", json=body, headers=self._headers())
+                res = await client.post(f"{self.url}{path}", json=body, headers=self.headers())
                 return res.status_code == 200
         except (httpx.HTTPError, BrainitoUnavailable) as e:
             logger.debug(f"[Brainito] {path} failed: {e}")
