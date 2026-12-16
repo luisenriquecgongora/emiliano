@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/luisenriquecgongora/emiliano/compare/v0.8.0...v0.8.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **ci:** build the desktop UI before packaging ([8961929](https://github.com/luisenriquecgongora/emiliano/commit/896192914eaa329a923d2ed133c88adaca411cf8))
+
 ## [0.8.0](https://github.com/luisenriquecgongora/emiliano/compare/v0.7.0...v0.8.0) (2026-12-16)
 
 
