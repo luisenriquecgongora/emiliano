@@ -179,3 +179,52 @@ def test_antigravity_prompt_goes_in_temp_file_not_argv():
     finally:
         for p in inv.temp_files:
             os.remove(p)
+
+
+# --- usage limits and the failure summary ----------------------------------------------------------
+
+def _run_routes(harnesses, candidates=(OLLAMA, CLAUDE, CODEX)):
+    """Ollama only describes edits; harnesses maps name -> run_task result; no git repo (snapshots None)."""
+    d = _dispatcher()
+    FakeAgent.files_written = []
+    instances = {}
+    for name, result in harnesses.items():
+        h = MagicMock()
+        h.run_task.return_value = result
+        instances[name] = h
+    with patch.object(d, "route_task", new_callable=AsyncMock, return_value=list(candidates)), \
+            patch.object(d.registry, "get_harness_instances", return_value=instances), \
+            patch.object(d, "_mcp_tools", new_callable=AsyncMock, return_value=None), \
+            patch.object(dispatcher_module, "DirectAgentLoop", FakeAgent), \
+            patch.object(dispatcher_module, "workspace_snapshot", return_value=None):
+        return asyncio.run(d._execute_with_fallback(
+            TaskTrace(goal=EDIT_GOAL, policy="auto"), EDIT_GOAL, "auto", None, None, None, None,
+            None, None, None, 60.0, None, workspace="."))
+
+
+@pytest.mark.parametrize("message", [
+    "You've hit your 5-hour limit · resets 1:40pm (Europe/Warsaw)",
+    "You've hit your weekly limit · resets 12am",
+    "error: Individual quota reached. Please upgrade your subscription",
+    "RESOURCE_EXHAUSTED (code 429)",
+])
+def test_usage_limit_moves_on_even_outside_git(message):
+    cap, out = _run_routes({"claude_code": (1, "", message), "codex": (0, "Edited the file", "")})
+    assert cap.name == "codex" and out == "Edited the file"
+
+
+def test_all_routes_failing_lists_every_route_in_order():
+    with pytest.raises(RuntimeError) as exc:
+        _run_routes({"claude_code": (1, "", "You've hit your 5-hour limit"),
+                     "codex": (1, "", "You've hit your usage limit")})
+    msg = str(exc.value)
+    assert "All execution routes failed" in msg
+    assert msg.index("Ollama (Local)") < msg.index("Claude Code") < msg.index("Codex")
+
+
+def test_abort_keeps_the_routes_tried_before():
+    from emiliano.core.dispatcher import ExecutionAbortedError
+    with pytest.raises(ExecutionAbortedError) as exc:
+        _run_routes({"claude_code": (1, "", "segmentation fault")}, candidates=(OLLAMA, CLAUDE))
+    msg = str(exc.value)
+    assert "1. Ollama (Local)" in msg and "not a git repository" in msg
