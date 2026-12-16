@@ -74,6 +74,12 @@ def run_tauri_build() -> None:
     yarn = shutil.which("yarn")
     if not yarn:
         raise SystemExit("yarn not found. Install Node.js and Yarn, then run `yarn install`.")
+    # tauri.conf.json has no beforeBuildCommand (the local launcher runs `tauri dev`), so build the
+    # UI into apps/desktop/dist (its frontendDist) here
+    logger.info("Building the desktop UI (yarn build)...")
+    res = subprocess.run([yarn, "build"], cwd=str(DESKTOP_DIR))
+    if res.returncode != 0:
+        raise RuntimeError(f"desktop UI build failed with exit code {res.returncode}")
     logger.info("Running tauri build (first build compiles Rust dependencies and takes several minutes)...")
     # tauri.conf.json lists the Windows bundles; on macOS ask for the .dmg instead
     extra = ["--bundles", "dmg"] if IS_MAC else []
