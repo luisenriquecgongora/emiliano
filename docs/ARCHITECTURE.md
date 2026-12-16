@@ -41,7 +41,7 @@ flowchart LR
         evals["Evals<br/>emiliano/evals"]
         server --> pets
         pets --> disp
-        server --> disp
+        server --> chunker
         server --> hist
         server --> cowork
         disp --> traces
@@ -56,7 +56,8 @@ flowchart LR
     mcp --> mcpsrv["MCP servers<br/>config mcp_servers, stdio"]
     harn -.->|same servers via ACP session/new| mcpsrv
     cowork --> screen["🖱️ Other windows<br/>mouse, keyboard, screen"]
-    cli["CLI<br/>python -m emiliano.cli"] --> disp
+    cli["CLI<br/>python -m emiliano.cli"] --> chunker["Message chunker<br/>core/message_chunker.py"]
+    chunker --> disp
 
     classDef input fill:#ede9fe,stroke:#7c3aed,color:#3b0764
     classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
@@ -64,7 +65,7 @@ flowchart LR
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
     classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
     class user input
-    class ui,server,pets,disp,cowork,direct,harn,cli,evals,mcp ours
+    class ui,server,pets,disp,chunker,cowork,direct,harn,cli,evals,mcp ours
     class hist,traces output
     class ollama,apis,agents,mcpsrv external
     class screen risk
@@ -122,7 +123,11 @@ A failure is not retried elsewhere when that could repeat work, for example afte
 **Local models.** Every Ollama call asks for a context window of `models.ollama_num_ctx` tokens (default 8192), and
 context management fits the conversation into that same number. Without it Ollama uses its small server default and
 silently drops the start of longer prompts. Token counting uses the `cl100k_base` encoding bundled with litellm,
-located without importing litellm (an import takes ~15 s), so it works offline.
+located without importing litellm (an import takes ~15 s), so it works offline. In `emiliano chat` and desktop chat,
+a single paste larger than half the effective window is split by `core/message_chunker.py` into labeled parts and sent
+as consecutive turns, so the newest message never has to be shortened just to fit. Those ingestion turns use the local
+model unless a harness, provider, model or execution policy was explicitly chosen, so a large paste is not sent to
+external agent subscriptions just to be acknowledged.
 
 **Ollama is called directly.** `UnifiedLLMClient` streams from Ollama's `/api/chat` over httpx; only remote
 providers go through litellm, whose import takes ~13 s. Local requests never import it.
@@ -301,7 +306,7 @@ HTTP endpoints: `GET /api/cowork/windows`, `POST /api/cowork/pin`, `/unpin`, `GE
 | :--- | :--- | :--- | :--- |
 | Desktop app | `apps/desktop` | Tauri 2 + React UI: chats, Dock (permission prompts), HUD overlay. Starts the bundled engine (sidecar); set `EMILIANO_EXTERNAL_ENGINE=1` to use one you started | Engine server |
 | Protocol | `packages/protocol` | Message schemas shared by both sides: `models.py` (Python) and `types.ts` (TypeScript) | — |
-| Server | `packages/engine/emiliano/server` | FastAPI on port 8765: `/health`, `/api/models` (plus `/api/models/recommendations` rating local models for this GPU/RAM, and `POST /api/models/load` / `/unload`), cowork endpoints, WebSocket `/ws`; chat history at `/api/chats` and WebSocket `/api/chat` | Dispatcher, history, cowork |
+| Server | `packages/engine/emiliano/server` | FastAPI on port 8765: `/health`, `/api/models` (plus `/api/models/recommendations` rating local models for this GPU/RAM, and `POST /api/models/load` / `/unload`), cowork endpoints, WebSocket `/ws`; chat history at `/api/chats` and WebSocket `/api/chat`, which splits oversized pastes into labeled ingestion parts | Dispatcher, history, cowork |
 | Dispatcher and registry | `packages/engine/emiliano/core` | Routing policy, capability registry, configuration, workspace and context | Direct, harnesses |
 | Direct models | `packages/engine/emiliano/direct` | Unified client (Ollama directly, cloud APIs through litellm), DirectAgentLoop (file tools, ReAct loop), Ollama manager, credentials | Ollama, cloud APIs, workspace |
 | Harnesses | `packages/engine/emiliano/harnesses` | One adapter per coding agent; ACP client (`acp.py`); stopping a running agent (`cancel()`) | Agent CLIs |
@@ -310,7 +315,7 @@ HTTP endpoints: `GET /api/cowork/windows`, `POST /api/cowork/pin`, `/unpin`, `GE
 | Traces | `packages/engine/emiliano/core/traces.py` | One local record per task: route, fallbacks, timings, tokens/s, permission decisions | Dispatcher |
 | Evals | `packages/engine/emiliano/evals` | Fixed tasks with automatic checks, run against a model or harness (`emiliano eval`) | Dispatcher |
 | Cowork | `packages/engine/emiliano/cowork` | Window pinning, screen perception (UI Automation in `uia.py`, Win32 fallback), mouse and keyboard actions. With a vision model (`vision.py`, config `cowork.vision`), each observation also carries a window screenshot: numbered boxes on detected elements, or a screen-coordinate grid when none are readable | Other windows |
-| CLI | `packages/engine/emiliano/cli.py` | Run requests, list harnesses, diagnostics, without the desktop app | Dispatcher |
+| CLI | `packages/engine/emiliano/cli.py` | Run requests, list harnesses, diagnostics, without the desktop app; splits oversized pastes into labeled ingestion parts before dispatch | Dispatcher |
 
 ## Local Workspaces (Projects) and Persistent Deliverables (Artifacts)
 
