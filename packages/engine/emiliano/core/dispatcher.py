@@ -402,6 +402,7 @@ class ExecutionDispatcher:
 
         harness_instances = self.registry.get_harness_instances()
         last_error = None
+        failures: List[str] = []  # "<route>: <reason>" for every route that failed, shown to the user
 
         for candidate in candidates:
             if on_route_selected:
@@ -581,6 +582,10 @@ class ExecutionDispatcher:
 
             except ExecutionAbortedError as e:
                 self._record_attempt(trace, candidate, attempt_t0, error=str(e), final=False)
+                if failures:
+                    # Show the routes tried before this one: otherwise the last error hides that,
+                    # for example, the local model was tried first
+                    raise ExecutionAbortedError(self._failure_summary(failures) + f"\n\n{e}") from e
                 raise
             except (KeyboardInterrupt, asyncio.CancelledError):
                 logger.info("[Dispatcher] Execution interrupted by user.")
@@ -590,8 +595,20 @@ class ExecutionDispatcher:
                 logger.warning(f"[Dispatcher] Execution via {candidate.display_name} failed: {e}")
                 self._record_attempt(trace, candidate, attempt_t0, error=str(e), final=False)
                 last_error = e
+                failures.append(f"{candidate.display_name}: {e}")
 
+        if len(failures) > 1:
+            raise RuntimeError("All execution routes failed.\n" + self._failure_summary(failures))
         raise RuntimeError(f"All execution routes failed. Last error: {last_error}")
+
+    @staticmethod
+    def _failure_summary(failures: List[str]) -> str:
+        """One line per route tried, in order, each cut to its first line."""
+        lines = []
+        for i, f in enumerate(failures, 1):
+            first = f.strip().splitlines()[0] if f.strip() else f
+            lines.append(f"  {i}. {first[:220]}")
+        return "Routes tried, in order:\n" + "\n".join(lines)
 
     @staticmethod
     def _check_direct_edits(
@@ -704,6 +721,13 @@ class ExecutionDispatcher:
             "invalid api key",
             "not found on path",
             "cannot find the file specified",
+            # Usage limits and quotas are refused before the agent runs anything
+            "hit your",  # "You've hit your 5-hour limit", "...weekly limit", "...usage limit"
+            "usage limit",
+            "rate limit",
+            "quota reached",
+            "quota exceeded",
+            "resource_exhausted",
         )
         if any(sig in fail_low for sig in startup_auth_signals):
             logger.info(f"[Dispatcher] Harness '{candidate.display_name}' failed at startup/auth without modifying workspace. Falling back.")
