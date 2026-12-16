@@ -49,7 +49,9 @@ flowchart LR
     end
     disp --> direct["Direct & Specialist models<br/>emiliano/direct (hardware, ollama, specialists)"]
     disp --> harn["Agent harnesses<br/>emiliano/harnesses"]
-    direct --> ollama["Ollama<br/>local models (Nemotron, Qwen3, Devstral)"]
+    direct -->|"when Brainito runs"| brainito["Brainito gateway<br/>127.0.0.1:11436 · history, model management"]
+    brainito --> ollama["Ollama<br/>local models (Nemotron, Qwen3, Devstral)"]
+    direct -.->|"Brainito not running: direct, with a warning"| ollama
     direct --> apis["Cloud & NVIDIA NIM APIs<br/>litellm · embed · rerank · safetyguard"]
     harn --> agents["Claude Code · Codex · OpenCode · Antigravity<br/>installed CLIs"]
     direct --> mcp["Scoped MCP host<br/>emiliano/mcp (ScopedMcpView, TTL, search)"]
@@ -67,7 +69,7 @@ flowchart LR
     class user input
     class ui,server,pets,disp,chunker,cowork,direct,harn,cli,evals,mcp ours
     class hist,traces output
-    class ollama,apis,agents,mcpsrv external
+    class ollama,brainito,apis,agents,mcpsrv external
     class screen risk
     style desktop fill:#eff6ff,stroke:#2563eb
     style engine fill:#eff6ff,stroke:#2563eb
@@ -142,8 +144,16 @@ as consecutive turns, so the newest message never has to be shortened just to fi
 model unless a harness, provider, model or execution policy was explicitly chosen, so a large paste is not sent to
 external agent subscriptions just to be acknowledged.
 
-**Ollama is called directly.** `UnifiedLLMClient` streams from Ollama's `/api/chat` over httpx; only remote
-providers go through litellm, whose import takes ~13 s. Local requests never import it.
+**Local models go through Brainito.** Brainito (sibling project `brainito`) is the local model control panel: a
+desktop app whose loopback gateway sits in front of Ollama and records every run. When it is running, `UnifiedLLMClient`
+streams local replies from its OpenAI-compatible `/v1/chat/completions` (`direct/brainito.py`), and `OllamaManager`
+loads, unloads, downloads and deletes models through it, so Brainito's history and live view show everything that runs
+on the local models. The gateway port comes from Brainito's `settings.json`, and the access key from its `api_token`
+file, read when needed and sent only to `127.0.0.1`. When Brainito is not running, Emiliano talks to Ollama's
+`/api/chat` directly and logs a warning once (`brainito.fallback_to_ollama: false` makes that an error instead;
+`brainito.enabled: false` always goes direct). Read-only queries (installed models, what is loaded, a model's
+capabilities) still go to Ollama directly; Brainito has no equivalent routes for them yet. Either way httpx is used;
+only remote providers go through litellm, whose import takes ~13 s. Local requests never import it.
 
 **Cold start.** A cold first local reply used to wait for discovery (each agent CLI's `--version`, ~10 s), the
 litellm import (~13 s) and Ollama loading the model (16–29 s, depending on the disk), one after another. Now:
@@ -321,7 +331,7 @@ HTTP endpoints: `GET /api/cowork/windows`, `POST /api/cowork/pin`, `/unpin`, `GE
 | Protocol | `packages/protocol` | Message schemas shared by both sides: `models.py` (Python) and `types.ts` (TypeScript) | — |
 | Server | `packages/engine/emiliano/server` | FastAPI on port 8765: `/health`, `/api/models` (plus `/api/models/recommendations` rating local models for this GPU/RAM, and `POST /api/models/load` / `/unload`), cowork endpoints, WebSocket `/ws`; chat history at `/api/chats` and WebSocket `/api/chat`, which splits oversized pastes into labeled ingestion parts | Dispatcher, history, cowork |
 | Dispatcher and registry | `packages/engine/emiliano/core` | Routing policy, capability registry, configuration, workspace and context | Direct, harnesses |
-| Direct models | `packages/engine/emiliano/direct` | Unified client (Ollama directly, cloud APIs through litellm), DirectAgentLoop (file tools, ReAct loop), Ollama manager, credentials | Ollama, cloud APIs, workspace |
+| Direct models | `packages/engine/emiliano/direct` | Unified client (local models through Brainito, or Ollama directly; cloud APIs through litellm), DirectAgentLoop (file tools, ReAct loop), Ollama manager, credentials | Ollama, cloud APIs, workspace |
 | Harnesses | `packages/engine/emiliano/harnesses` | One adapter per coding agent; ACP client (`acp.py`); stopping a running agent (`cancel()`) | Agent CLIs |
 | MCP host | `packages/engine/emiliano/mcp` | Starts the stdio MCP servers listed under `mcp_servers` in the config and offers their tools to DirectAgentLoop as `server__tool`; ACP harnesses get the same servers. `emiliano mcp` lists them | MCP servers |
 | History | `packages/engine/emiliano/history` | SQLite store and API for chats, messages, workspace projects (local folder binding, custom system prompt guidelines), and persistent deliverables (artifacts) | Server |
