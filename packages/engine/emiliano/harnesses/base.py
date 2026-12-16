@@ -528,6 +528,23 @@ class AntigravityHarness(BaseHarness):
         skip = ["--dangerously-skip-permissions"] if self.unattended else []
         return [exe, *skip, "--output-format", "stream-json", "-p", prompt]
 
+    def build_invocation(self, prompt: str) -> HarnessInvocation:
+        # `agy -p` takes the prompt only as an argument, and Windows caps a command line at 32K characters
+        # (WinError 206 on long pastes). Write the prompt to a temp file and point the agent at it;
+        # --add-dir lets it read the file outside the workspace.
+        exe = self.resolve_executable() or self.command
+        skip = ["--dangerously-skip-permissions"] if self.unattended else []
+        fd, path = tempfile.mkstemp(prefix="emiliano-prompt-", suffix=".md")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(prompt)
+        instruction = (f"Read the file {path} and follow the instructions in it as your task. "
+                       "Do not modify that file.")
+        return HarnessInvocation(
+            args=[exe, *skip, "--add-dir", os.path.dirname(path), "--output-format", "stream-json",
+                  "-p", instruction],
+            temp_files=[path],
+        )
+
 
 class OpenCodeHarness(BaseHarness):
     def __init__(self, command: str = "opencode", acp_command: Optional[str] = None):
