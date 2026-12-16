@@ -145,15 +145,17 @@ model unless a harness, provider, model or execution policy was explicitly chose
 external agent subscriptions just to be acknowledged.
 
 **Local models go through Brainito.** Brainito (sibling project `brainito`) is the local model control panel: a
-desktop app whose loopback gateway sits in front of Ollama and records every run. When it is running, `UnifiedLLMClient`
-streams local replies from its OpenAI-compatible `/v1/chat/completions` (`direct/brainito.py`), and `OllamaManager`
-loads, unloads, downloads and deletes models through it, so Brainito's history and live view show everything that runs
-on the local models. The gateway port comes from Brainito's `settings.json`, and the access key from its `api_token`
-file, read when needed and sent only to `127.0.0.1`. When Brainito is not running, Emiliano talks to Ollama's
-`/api/chat` directly and logs a warning once (`brainito.fallback_to_ollama: false` makes that an error instead;
-`brainito.enabled: false` always goes direct). Read-only queries (installed models, what is loaded, a model's
-capabilities) still go to Ollama directly; Brainito has no equivalent routes for them yet. Either way httpx is used;
-only remote providers go through litellm, whose import takes ~13 s. Local requests never import it.
+desktop app whose loopback gateway sits in front of Ollama and records every run. Brainito serves Ollama's own API
+under `/ollama/api/*`, so when it is running Emiliano sends the very requests it would send Ollama (chat with
+`num_ctx`, `think`, images and native tool calls; installed and loaded models; a model's capabilities; embeddings) to
+`http://127.0.0.1:<port>/ollama` instead (`direct/brainito.py`, `UnifiedLLMClient`, `OllamaManager`), and loads,
+unloads, downloads and deletes models through Brainito's management routes so its UI follows along. Brainito's
+history and live view therefore show everything that runs on the local models. An older Brainito without
+`/ollama` gets chat through its OpenAI-compatible `/v1/chat/completions` instead. The gateway port comes from
+Brainito's `settings.json`, and the access key from its `api_token` file, read when needed and sent only to
+`127.0.0.1`. When Brainito is not running, Emiliano talks to Ollama directly and logs a warning once
+(`brainito.fallback_to_ollama: false` makes that an error instead; `brainito.enabled: false` always goes direct).
+Either way httpx is used; only remote providers go through litellm, whose import takes ~13 s. Local requests never import it.
 
 **Cold start.** A cold first local reply used to wait for discovery (each agent CLI's `--version`, ~10 s), the
 litellm import (~13 s) and Ollama loading the model (16–29 s, depending on the disk), one after another. Now:
