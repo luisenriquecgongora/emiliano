@@ -32,13 +32,12 @@ def sse(*events):
 class FakeBrainito:
     """Answers /health, /v1/chat/completions (SSE) and the model-management routes; records requests."""
 
-    def __init__(self, chat_events=None, chat_status=200, chat_body=None, healthy=True, passthrough=False):
+    def __init__(self, chat_events=None, chat_status=200, chat_body=None, healthy=True):
         self.requests = []
         self.chat_events = chat_events or [{"choices": [{"delta": {"content": "ok"}}]}]
         self.chat_status = chat_status
         self.chat_body = chat_body
         self.healthy = healthy
-        self.passthrough = passthrough  # newer Brainito: serves Ollama's own API under /ollama
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
@@ -54,23 +53,6 @@ class FakeBrainito:
             if status != 200:
                 return httpx.Response(status, text=self.chat_body or "error")
             return httpx.Response(200, text=sse(*self.chat_events), headers={"content-type": "text/event-stream"})
-        if path.startswith("/ollama/"):
-            if not self.passthrough:
-                return httpx.Response(404)
-            api = path.removeprefix("/ollama")
-            if api == "/api/version":
-                return httpx.Response(200, json={"version": "0.40.22"})
-            if api == "/api/chat":
-                lines = [{"message": {"content": "native "}, "done": False},
-                         {"message": {"content": "reply"}, "done": True, "prompt_eval_count": 7, "eval_count": 2}]
-                return httpx.Response(200, text="\n".join(json.dumps(x) for x in lines))
-            if api == "/api/ps":
-                return httpx.Response(200, json={"models": [{"name": "qwen2.5-coder:7b", "size": 5, "size_vram": 4}]})
-            if api == "/api/show":
-                return httpx.Response(200, json={"capabilities": ["completion", "tools"]})
-            if api == "/api/tags":
-                return httpx.Response(200, json={"models": [{"name": "qwen2.5-coder:7b"}]})
-            return httpx.Response(404)
         if path == "/api/models/pull":
             return httpx.Response(200, text='{"status":"pulling"}\n{"status":"success"}\n')
         if path in ("/api/models/load", "/api/models/unload", "/api/models/delete"):
@@ -249,46 +231,4 @@ def test_model_management_goes_through_brainito(data_dir):
     calls = [(r["method"], r["path"], (r["body"] or {}).get("name")) for r in fake.requests if r["path"] != "/health"]
     assert calls == [("POST", "/api/models/load", "qwen2.5-coder:7b"), ("POST", "/api/models/unload", "qwen2.5-coder:7b"),
                      ("DELETE", "/api/models/delete", "old:1b"), ("POST", "/api/models/pull", "qwen2.5-coder:7b")]
-    assert all(r["token"] == TOKEN for r in fake.requests if r["path"] != "/health")
-
-
-# --- Ollama pass-through (newer Brainito) -----------------------------------------------------------
-
-def test_has_passthrough_is_detected_and_cached(data_dir):
-    old, new = FakeBrainito(), FakeBrainito(passthrough=True)
-    assert asyncio.run(gateway(data_dir, old).has_passthrough()) is False
-    gw = gateway(data_dir, new)
-    assert asyncio.run(gw.has_passthrough()) is True
-    asyncio.run(gw.has_passthrough())
-    assert [r["path"] for r in new.requests] == ["/ollama/api/version"]
-    assert new.requests[0]["token"] == TOKEN
-
-
-def test_client_sends_its_native_ollama_request_through_the_passthrough(data_dir):
-    fake = FakeBrainito(passthrough=True)
-    client = _client(data_dir, fake)
-    assert _collect(client) == ["native ", "reply"]
-    assert client.last_usage == {"prompt_tokens": 7, "completion_tokens": 2}
-    (chat,) = [r for r in fake.requests if r["path"] == "/ollama/api/chat"]
-    assert chat["token"] == TOKEN
-    body = chat["body"]  # exactly what Ollama itself would get
-    assert body["model"] == "qwen2.5-coder:3b" and body["stream"] is True
-    assert body["options"]["num_ctx"] == client.ollama_num_ctx
-    assert fake.chat_requests() == []  # the OpenAI-style route is not used
-
-
-def test_read_only_queries_go_through_the_passthrough(data_dir):
-    fake = FakeBrainito(passthrough=True)
-    mgr = OllamaManager(gateway=gateway(data_dir, fake))
-
-    async def run():
-        return (await mgr.list_loaded(), await mgr.capabilities("ollama/qwen2.5-coder:7b"),
-                await mgr.list_installed_models())
-
-    loaded, caps, installed = asyncio.run(run())
-    assert "qwen2.5-coder:7b" in loaded
-    assert caps == ["completion", "tools"]
-    assert installed == ["qwen2.5-coder:7b"]
-    paths = [r["path"] for r in fake.requests if r["path"].startswith("/ollama/api/") and r["path"] != "/ollama/api/version"]
-    assert paths == ["/ollama/api/ps", "/ollama/api/show", "/ollama/api/tags"]
     assert all(r["token"] == TOKEN for r in fake.requests if r["path"] != "/health")

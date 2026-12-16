@@ -298,14 +298,9 @@ class UnifiedLLMClient:
         except Exception:
             pass
 
-        # Through Brainito when it is running; directly to Ollama otherwise (or when a test fakes Ollama).
-        # A Brainito with the Ollama pass-through gets this same request; an older one gets OpenAI-style chat.
-        base_url, extra_headers, transport = (api_base or self.ollama_base_url), {}, self._ollama_transport
+        # Through Brainito when it is running; directly to Ollama otherwise (or when a test fakes Ollama)
         if self.brainito is not None and self._ollama_transport is None:
-            if await self.brainito.is_available() and await self.brainito.has_passthrough():
-                base_url, extra_headers = self.brainito.ollama_url, self.brainito.headers()
-                transport = self.brainito.transport
-            elif await self.brainito.is_available():
+            if await self.brainito.is_available():
                 produced = False
                 try:
                     async for content, reasoning in self.brainito.stream_chat(
@@ -327,11 +322,11 @@ class UnifiedLLMClient:
                 UnifiedLLMClient._warned_direct = True
                 logger.warning("[LLM] Brainito is not running; local models are used through Ollama directly, "
                                "so these runs will not appear in Brainito.")
-        url = f"{base_url.rstrip('/')}/api/chat"
+        url = f"{(api_base or self.ollama_base_url).rstrip('/')}/api/chat"
         # The read timeout applies per streamed line, so a model that takes long to load is still waited for
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0),
-                                     transport=transport) as client:
-            async with client.stream("POST", url, json=payload, headers=extra_headers) as res:
+                                     transport=self._ollama_transport) as client:
+            async with client.stream("POST", url, json=payload) as res:
                 if res.status_code != 200:
                     body = (await res.aread()).decode("utf-8", errors="replace")
                     try:
@@ -341,7 +336,7 @@ class UnifiedLLMClient:
                     if "does not support thinking" in str(body).lower():
                         logger.info(f"[LLM] Model {target_model} does not support thinking; retrying without 'think' parameter.")
                         payload.pop("think", None)
-                        async with client.stream("POST", url, json=payload, headers=extra_headers) as res_retry:
+                        async with client.stream("POST", url, json=payload) as res_retry:
                             if res_retry.status_code != 200:
                                 retry_body = (await res_retry.aread()).decode("utf-8", errors="replace")
                                 raise RuntimeError(f"Ollama returned HTTP {res_retry.status_code}: {str(retry_body)[:300]}")

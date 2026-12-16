@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple, Union
+from typing import Any, AsyncGenerator, Dict, List, Optional, Union
 
 import httpx
 try:
@@ -41,17 +41,6 @@ class OllamaManager:
 
     async def _via_brainito(self) -> bool:
         return self.gateway is not None and await self.gateway.is_available()
-
-    async def _endpoint(self) -> Tuple[str, Dict[str, str]]:
-        """Where Ollama's API is: Brainito's pass-through when it runs and has one, else Ollama itself."""
-        self._transport = None
-        if await self._via_brainito() and await self.gateway.has_passthrough():
-            self._transport = self.gateway.transport  # tests fake Brainito; None in real use
-            return self.gateway.ollama_url, self.gateway.headers()
-        return self.base_url, {}
-
-    def _client(self, timeout) -> httpx.AsyncClient:
-        return httpx.AsyncClient(timeout=timeout, transport=getattr(self, "_transport", None))
 
     @staticmethod
     def find_executable() -> Optional[str]:
@@ -207,9 +196,8 @@ class OllamaManager:
     async def list_loaded(self) -> Dict[str, Dict]:
         """Models in memory now (/api/ps): name -> {sizeBytes, vramBytes, expiresAt}."""
         try:
-            base, headers = await self._endpoint()
-            async with self._client(self.timeout) as client:
-                res = await client.get(f"{base}/api/ps", headers=headers)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                res = await client.get(f"{self.base_url}/api/ps")
                 if res.status_code == 200:
                     return {m["name"]: {"sizeBytes": m.get("size", 0), "vramBytes": m.get("size_vram", 0),
                                         "expiresAt": m.get("expires_at")}
@@ -222,9 +210,8 @@ class OllamaManager:
         """Installed models with size and tool support: [{name, sizeBytes, tools}]. tools is None when this
         Ollama does not report capabilities (older than 0.6)."""
         try:
-            base, headers = await self._endpoint()
-            async with self._client(self.timeout) as client:
-                res = await client.get(f"{base}/api/tags", headers=headers)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                res = await client.get(f"{self.base_url}/api/tags")
                 if res.status_code == 200:
                     out = []
                     for m in res.json().get("models", []):
@@ -242,10 +229,8 @@ class OllamaManager:
         """What a model can do according to Ollama (/api/show): e.g. ["completion", "tools", "vision"].
         Empty when unknown (older Ollama, model not installed, service down)."""
         try:
-            base, headers = await self._endpoint()
-            async with self._client(self.timeout) as client:
-                res = await client.post(f"{base}/api/show", json={"model": model.removeprefix("ollama/")},
-                                        headers=headers)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                res = await client.post(f"{self.base_url}/api/show", json={"model": model.removeprefix("ollama/")})
                 if res.status_code == 200:
                     caps = res.json().get("capabilities")
                     return [str(c) for c in caps] if isinstance(caps, list) else []
@@ -255,10 +240,11 @@ class OllamaManager:
 
     async def list_installed_models(self) -> List[str]:
         """Queries /api/tags and returns installed model names."""
+        if await self._via_brainito():
+            return await self.gateway.list_models()
         try:
-            base, headers = await self._endpoint()
-            async with self._client(self.timeout) as client:
-                res = await client.get(f"{base}/api/tags", headers=headers)
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                res = await client.get(f"{self.base_url}/api/tags")
                 if res.status_code == 200:
                     data = res.json()
                     models = [m.get("name") for m in data.get("models", []) if m.get("name")]
@@ -324,9 +310,8 @@ class OllamaManager:
         }
         if dimensions is not None:
             payload["dimensions"] = dimensions
-        base, headers = await self._endpoint()
-        async with self._client(timeout or max(self.timeout, 30.0)) as client:
-            res = await client.post(f"{base}/api/embed", json=payload, headers=headers)
+        async with httpx.AsyncClient(timeout=timeout or max(self.timeout, 30.0)) as client:
+            res = await client.post(f"{self.base_url}/api/embed", json=payload)
             res.raise_for_status()
             data = res.json()
             embeddings = data.get("embeddings")
