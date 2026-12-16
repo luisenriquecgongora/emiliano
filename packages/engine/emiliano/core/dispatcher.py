@@ -27,7 +27,7 @@ from .registry import CapabilityRegistry
 from .workspace import IsolatedWorkspace, WorkspaceSnapshot, changed_paths, workspace_snapshot
 from .enhanced_context_manager import EnhancedContextManager
 from .context_manager import TruncationStrategy
-from .routing import needs_workspace, needs_mcp_or_tools
+from .routing import asks_for_changes, needs_workspace, needs_mcp_or_tools
 from .traces import TaskTrace, TraceStore
 from .blackboard import Blackboard
 from .extensions import ExtensionManager
@@ -38,6 +38,10 @@ from ..direct.client import UnifiedLLMClient, load_litellm
 
 class ExecutionAbortedError(RuntimeError):
     """A harness failed after the workspace may have changed, so no other route is attempted."""
+
+
+class NoChangesError(RuntimeError):
+    """A model was asked to change files and replied without changing any, so the next route is tried."""
 
 
 # Discovery runs every harness's --version (several seconds in total), so routing reuses
@@ -165,10 +169,11 @@ class ExecutionDispatcher:
             return apis
 
         # 6. Policy: AUTO (Default)
-        # Intent-Aware Automatic routing:
-        # If the goal requires tools, filesystem inspection, compiling, testing, or editing,
-        # prioritize ready agent harnesses. Otherwise, use local Ollama first (local-first principle).
-        needs_harness = self.requires_agent_harness(goal)
+        # Local-first (config.local_first, the default): Ollama answers first, coding tasks included, and
+        # agent harnesses then APIs are the fallback. A local model that was asked to change files and
+        # changed none fails over to the next route (see _check_direct_edits).
+        # With local_first off, tasks that need the workspace go to ready agent harnesses first.
+        needs_harness = self.requires_agent_harness(goal) and not getattr(self.config, "local_first", True)
 
         candidates: List[Capability] = []
 
@@ -456,6 +461,9 @@ class ExecutionDispatcher:
 
                     if is_task:
                         active_ws = workspace or os.getcwd()
+                        expects_edits = asks_for_changes(goal)
+                        edits_before = (await asyncio.to_thread(workspace_snapshot, active_ws)
+                                        if expects_edits else None)
                         mcp_obj = await self._mcp_tools(active_ws, pet_context=pet_context)
                         agent = DirectAgentLoop(
                             client=client,
@@ -477,6 +485,10 @@ class ExecutionDispatcher:
                         )
                         if not output.strip():
                             raise RuntimeError(f"{candidate.display_name} returned an empty response.")
+                        if expects_edits:
+                            edits_after = await asyncio.to_thread(workspace_snapshot, active_ws)
+                            self._check_direct_edits(candidate, client.last_model or model_id, output,
+                                                     edits_before, edits_after, agent.files_modified, on_notice)
                         if agent.last_usage.get("completion_tokens"):
                             trace.prompt_tokens = agent.last_usage.get("prompt_tokens")
                             trace.completion_tokens = agent.last_usage.get("completion_tokens")
@@ -580,6 +592,41 @@ class ExecutionDispatcher:
                 last_error = e
 
         raise RuntimeError(f"All execution routes failed. Last error: {last_error}")
+
+    @staticmethod
+    def _check_direct_edits(
+        candidate: Capability,
+        model: str,
+        output: str,
+        before: Optional[WorkspaceSnapshot],
+        after: Optional[WorkspaceSnapshot],
+        files_modified: Any,
+        on_notice: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ) -> None:
+        """
+        Raises NoChangesError when a model was asked to change files and changed none. Small models
+        often describe edits ("Changes made: ...") without calling edit_file; that must not count as done.
+        Uses the git snapshot when the workspace is a repository, else the files the agent's tools wrote.
+        """
+        if before is not None and after is not None:
+            changed = changed_paths(before, after)
+        else:
+            changed = sorted(files_modified or [])
+        if changed:
+            return
+        reply = " ".join(output.split())[:160]
+        message = (
+            f"{candidate.display_name} ({model}) replied without changing any file, so the task was not done. "
+            "Trying the next route."
+        )
+        logger.warning(f"[Dispatcher] {message} Reply began: {reply!r}")
+        if on_notice:
+            on_notice({"level": "warning", "code": "NO_CHANGES", "message": message,
+                       "model": model, "route": candidate.display_name})
+        raise NoChangesError(
+            f"{candidate.display_name} ({model}) made no file changes for a task that asks for them. "
+            f"Its reply began: {reply!r}"
+        )
 
     @staticmethod
     def _context_notice(meta: Any, candidate: Capability, model_id: str) -> Dict[str, Any]:

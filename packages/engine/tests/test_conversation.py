@@ -33,7 +33,8 @@ class TestConversationRouting(unittest.TestCase):
 
         with patch.object(dispatcher, "route_task", new_callable=AsyncMock, return_value=[OLLAMA]), \
                 patch.object(UnifiedLLMClient, "stream_completion", fake_stream), \
-                patch.object(dispatcher.context_manager, "manage_context", side_effect=fake_manage):
+                patch.object(dispatcher.context_manager, "manage_context", side_effect=fake_manage), \
+                patch.object(dispatcher, "_check_direct_edits"):  # the no-change gate has its own tests
             asyncio.run(dispatcher.execute_task(goal, messages=messages))
         return seen
 

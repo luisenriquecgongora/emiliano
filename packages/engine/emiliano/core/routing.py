@@ -122,6 +122,24 @@ def needs_workspace(goal: str) -> bool:
                           r"\b(?:pytest|npm test|cargo test|go test|yarn test)\b", low))
 
 
+# Verbs that ask for files to change, not only to be read or run
+_EDIT_VERBS = re.compile(
+    r"\b(?:fix|add|remove|delete|rename|refactor|implement|create|edit|change|modify|replace|write|update|"
+    r"move|insert|append|make|"
+    r"arregla|corrige|actualiza|añade|agrega|elimina|borra|quita|renombra|refactoriza|crea|implementa|cambia|"
+    r"modifica|reemplaza|escribe|mueve|haz|"
+    r"arreglar|corregir|actualizar|añadir|agregar|eliminar|borrar|renombrar|crear|implementar|cambiar|"
+    r"modificar|reemplazar|escribir|mover)\b", re.IGNORECASE)
+
+
+def asks_for_changes(goal: str) -> bool:
+    """True when the goal asks for the user's files to be changed, so a reply that changes nothing failed."""
+    g = " ".join(goal.split())
+    if _QUESTION.search(g):
+        return False
+    return needs_workspace(g) and bool(_EDIT_VERBS.search(g))
+
+
 # External MCP tools & service operations (PlaatoOS, site editing, business operations)
 _MCP_ACTIONS = (
     r"query|check|show|list|get|find|view|inspect|fetch|update|change|modify|patch|propose|"

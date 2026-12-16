@@ -22,6 +22,7 @@ from emiliano.harnesses.base import (
     AntigravityHarness,
     ClaudeCodeHarness,
     CodexHarness,
+    HarnessInvocation,
     OpenCodeHarness,
 )
 
@@ -502,7 +503,11 @@ class TestHarnessPromptSafety(unittest.TestCase):
         self.assertFalse(os.path.exists(used_path))
 
     def test_cmd_shim_refuses_metacharacters_on_argv(self):
-        agy = AntigravityHarness()  # passes the prompt as an argument
+        class ArgvHarness(AntigravityHarness):  # passes the prompt as an argument
+            def build_invocation(self, prompt):
+                return HarnessInvocation(args=self.build_task_command(prompt))
+
+        agy = ArgvHarness()
         with patch("sys.platform", "win32"), patch.object(agy, "resolve_executable", return_value="C:\\fake\\agy.cmd"):
             with patch("subprocess.Popen") as mock_popen:
                 code, _, err = agy.run_task(self.PROMPT)
@@ -578,8 +583,8 @@ class TestHarnessPromptSafety(unittest.TestCase):
         self.assertFalse(dispatcher.requires_agent_harness("what is backpropagation?"))
         self.assertFalse(dispatcher.requires_agent_harness("write a python function to compute fibonacci"))
 
-    def test_auto_routing_prioritizes_harness_for_filesystem_tasks(self):
-        dispatcher = ExecutionDispatcher()
+    def test_auto_routing_prioritizes_harness_for_filesystem_tasks_when_not_local_first(self):
+        dispatcher = ExecutionDispatcher(config=EmilianoConfig(local_first=False))
         mock_caps = {
             "ollama": Capability(
                 name="ollama",
@@ -639,8 +644,11 @@ class TestConfiguredRouting(unittest.TestCase):
 
     def test_preferred_harness_goes_first(self):
         self.assertEqual(self._route(policy="harness", preferred_harness="codex"), ["codex", "claude_code"])
-        # Aliases work too, and auto routing for coding tasks honors the preference
+        # Aliases work too, and auto routing for coding tasks honors the preference (after the local model)
         routes = self._route(goal="fix the failing tests in this repo", policy="auto", preferred_harness="codex")
+        self.assertEqual(routes, ["ollama", "codex", "claude_code"])
+        routes = self._route(goal="fix the failing tests in this repo", policy="auto", preferred_harness="codex",
+                             local_first=False)
         self.assertEqual(routes[:2], ["codex", "claude_code"])
 
     def test_cli_policy_defaults_to_config(self):

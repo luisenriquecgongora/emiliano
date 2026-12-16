@@ -158,6 +158,9 @@ class ServerConfig(BaseModel):
 class EmilianoConfig(BaseModel):
     execution_policy: str = "auto"  # "auto" | "harness" | "local" | "api"
     preferred_harness: Optional[str] = None
+    # "auto" tries the local Ollama model first, coding tasks included; agent harnesses and APIs are the
+    # fallback. False restores harness-first routing for tasks that need the workspace.
+    local_first: bool = True
     models: ModelConfig = Field(default_factory=ModelConfig)
     harnesses: HarnessPathsConfig = Field(default_factory=HarnessPathsConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
