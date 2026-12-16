@@ -53,6 +53,8 @@ class FakeBrainito:
             if status != 200:
                 return httpx.Response(status, text=self.chat_body or "error")
             return httpx.Response(200, text=sse(*self.chat_events), headers={"content-type": "text/event-stream"})
+        if path == "/v1/models":
+            return httpx.Response(200, json={"object": "list", "data": [{"id": "qwen2.5-coder:7b"}, {"id": "llama3.2:3b"}]})
         if path == "/api/models/pull":
             return httpx.Response(200, text='{"status":"pulling"}\n{"status":"success"}\n')
         if path in ("/api/models/load", "/api/models/unload", "/api/models/delete"):
@@ -232,3 +234,29 @@ def test_model_management_goes_through_brainito(data_dir):
     assert calls == [("POST", "/api/models/load", "qwen2.5-coder:7b"), ("POST", "/api/models/unload", "qwen2.5-coder:7b"),
                      ("DELETE", "/api/models/delete", "old:1b"), ("POST", "/api/models/pull", "qwen2.5-coder:7b")]
     assert all(r["token"] == TOKEN for r in fake.requests if r["path"] != "/health")
+
+
+# --- backend-neutral API only --------------------------------------------------------------------------
+
+def test_installed_models_come_from_brainitos_v1_models(data_dir):
+    fake = FakeBrainito()
+    mgr = OllamaManager(gateway=gateway(data_dir, fake))
+    assert asyncio.run(mgr.list_installed_models()) == ["qwen2.5-coder:7b", "llama3.2:3b"]
+    assert [r["path"] for r in fake.requests] == ["/health", "/v1/models"]
+    assert fake.requests[1]["token"] == TOKEN
+
+
+def test_emiliano_uses_only_brainitos_neutral_routes(data_dir):
+    fake = FakeBrainito()
+    client = _client(data_dir, fake)
+    _collect(client)
+    mgr = OllamaManager(gateway=client.brainito)
+
+    async def manage():
+        await mgr.list_installed_models()
+        await mgr.preload("m")
+        await mgr.unload("m")
+    asyncio.run(manage())
+    paths = {r["path"] for r in fake.requests}
+    assert paths <= {"/health", "/v1/chat/completions", "/v1/models", "/api/models/load", "/api/models/unload"}
+    assert not any(p.startswith("/ollama") for p in paths)
