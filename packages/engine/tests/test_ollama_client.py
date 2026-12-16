@@ -26,9 +26,11 @@ def fake_ollama(client, lines, status=200, body=None):
     return sent
 
 
-def collect(client, model="ollama/qwen3.5:2b", **kwargs):
+def collect(client, model="ollama/qwen3.5:2b", messages=None, **kwargs):
+    messages = messages or [{"role": "user", "content": "hi"}]
+
     async def run():
-        return [c async for c in client.stream_completion([{"role": "user", "content": "hi"}], model_name=model, **kwargs)]
+        return [c async for c in client.stream_completion(messages, model_name=model, **kwargs)]
     return asyncio.run(run())
 
 
@@ -52,6 +54,14 @@ class TestDirectOllama(unittest.TestCase):
         self.assertNotIn("think", request)  # think=None leaves the model's default
         self.assertEqual(client.last_usage, {"prompt_tokens": 12, "completion_tokens": 3})
         self.assertEqual(client.last_model, "ollama/qwen3.5:2b")
+
+    def test_lone_surrogates_are_sanitized_before_request(self):
+        client = UnifiedLLMClient()
+        sent = fake_ollama(client, [{"message": {"content": "ok"}, "done": True}])
+
+        self.assertEqual(collect(client, messages=[{"role": "user", "content": "before\ud800after"}]), ["ok"])
+
+        self.assertEqual(sent[0]["messages"][0]["content"], "before\ufffdafter")
 
     def test_reasoning_is_streamed_separately(self):
         client = UnifiedLLMClient()

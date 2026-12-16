@@ -52,6 +52,18 @@ def load_litellm():
     return litellm
 
 
+def _sanitize_unicode(value: Any) -> Any:
+    if isinstance(value, str):
+        if value.isascii():
+            return value
+        return "".join(ch if not 0xD800 <= ord(ch) <= 0xDFFF else "\ufffd" for ch in value)
+    if isinstance(value, list):
+        return [_sanitize_unicode(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _sanitize_unicode(item) for key, item in value.items()}
+    return value
+
+
 def to_openai_messages(messages: List[Dict]) -> List[Dict]:
     """
     Messages may carry screenshots as {"images": [base64 JPEG, ...]}, the format Ollama's /api/chat takes as-is.
@@ -196,6 +208,7 @@ class UnifiedLLMClient:
         on a small thinking model); None leaves each model's default.
         tools allows passing OpenAI/Ollama compatible function calling schemas.
         """
+        messages = _sanitize_unicode(messages)
         candidates = await self.get_viable_candidates(model_name=model_name)
 
         if not candidates:
