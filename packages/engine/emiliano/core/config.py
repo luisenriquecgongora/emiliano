@@ -149,6 +149,19 @@ class CoworkConfig(BaseModel):
     vision: str = "local"
 
 
+class BrainitoConfig(BaseModel):
+    """Brainito (sibling app: local model control panel and gateway in front of Ollama). When it is running,
+    local-model replies and model loading/unloading/downloading go through it, so its history and live view
+    see every run."""
+    enabled: bool = True
+    # None: http://127.0.0.1:<port from Brainito's settings.json, default 11436>
+    url: Optional[str] = None
+    # None: Brainito's data folder (%APPDATA%\com.plaatoos.brainito on Windows), which holds api_token
+    data_dir: Optional[str] = None
+    # When Brainito is not running, talk to Ollama directly (with a warning) instead of failing
+    fallback_to_ollama: bool = True
+
+
 class ServerConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8765
@@ -162,6 +175,7 @@ class EmilianoConfig(BaseModel):
     # fallback. False restores harness-first routing for tasks that need the workspace.
     local_first: bool = True
     models: ModelConfig = Field(default_factory=ModelConfig)
+    brainito: BrainitoConfig = Field(default_factory=BrainitoConfig)
     harnesses: HarnessPathsConfig = Field(default_factory=HarnessPathsConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     context: ContextConfig = Field(default_factory=ContextConfig)

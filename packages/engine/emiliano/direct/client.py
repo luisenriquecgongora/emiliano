@@ -19,6 +19,7 @@ except ImportError:
     logger = logging.getLogger("emiliano")
 
 from ..core.config import EmilianoConfig
+from .brainito import BrainitoGateway, BrainitoUnavailable
 from .credentials import CredentialManager
 from .ollama import OllamaManager
 
@@ -82,6 +83,8 @@ def to_openai_messages(messages: List[Dict]) -> List[Dict]:
 
 
 class UnifiedLLMClient:
+    _warned_direct = False  # "Brainito is not running" is logged once per process
+
     def __init__(
         self,
         ollama_base_url: str = "http://localhost:11434",
@@ -108,12 +111,19 @@ class UnifiedLLMClient:
         self.last_model: Optional[str] = None
         self.last_usage: Optional[Dict[str, int]] = None
         self._ollama_transport: Optional[httpx.AsyncBaseTransport] = None  # tests swap in a fake Ollama
+        # Local-model replies and model management go through Brainito when it is running (config.brainito)
+        self.brainito: Optional[BrainitoGateway] = BrainitoGateway.from_config(config) if config else None
         self.ollama_mgr = OllamaManager(
             base_url=self.ollama_base_url,
             auto_start=auto_start_ollama,
+            gateway=self.brainito,
         )
         # Pass config so API keys stored in emiliano.yaml are found, not just env vars
         self.cred_mgr = CredentialManager(config=config)
+
+    def _brainito_fallback(self) -> bool:
+        section = getattr(self.config, "brainito", None)
+        return True if section is None else bool(section.fallback_to_ollama)
 
     async def list_local_ollama_models(self) -> List[str]:
         """Queries local Ollama instance for installed models."""
@@ -287,6 +297,31 @@ class UnifiedLLMClient:
             ModelLifecycleGovernor.get_instance(config=self.config, ollama_mgr=self.ollama_mgr).touch(target_model)
         except Exception:
             pass
+
+        # Through Brainito when it is running; directly to Ollama otherwise (or when a test fakes Ollama)
+        if self.brainito is not None and self._ollama_transport is None:
+            if await self.brainito.is_available():
+                produced = False
+                try:
+                    async for content, reasoning in self.brainito.stream_chat(
+                            target_model, messages, temperature=temperature, options=options, think=think,
+                            tools=tools, timeout=timeout):
+                        produced = True
+                        yield content, reasoning
+                    self.last_usage = self.brainito.last_usage or self.last_usage
+                    return
+                except BrainitoUnavailable as e:
+                    if produced or not self._brainito_fallback():
+                        raise
+                    logger.warning(f"[LLM] {e}; answering through Ollama directly.")
+            elif not self._brainito_fallback():
+                raise RuntimeError(
+                    "Brainito is not running, and brainito.fallback_to_ollama is off. Start Brainito "
+                    "(brainito/Brainito-Desktop.bat) or set brainito.fallback_to_ollama: true.")
+            elif not UnifiedLLMClient._warned_direct:
+                UnifiedLLMClient._warned_direct = True
+                logger.warning("[LLM] Brainito is not running; local models are used through Ollama directly, "
+                               "so these runs will not appear in Brainito.")
         url = f"{(api_base or self.ollama_base_url).rstrip('/')}/api/chat"
         # The read timeout applies per streamed line, so a model that takes long to load is still waited for
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=10.0),

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import AsyncGenerator, Dict, List, Optional, Union
+from typing import Any, AsyncGenerator, Dict, List, Optional, Union
 
 import httpx
 try:
@@ -31,10 +31,16 @@ class OllamaManager:
         base_url: str = "http://localhost:11434",
         auto_start: bool = False,
         timeout: float = 3.0,
+        gateway: Optional[Any] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.auto_start = auto_start
         self.timeout = timeout
+        # A BrainitoGateway: when Brainito is running, loading, unloading and downloading go through it
+        self.gateway = gateway
+
+    async def _via_brainito(self) -> bool:
+        return self.gateway is not None and await self.gateway.is_available()
 
     @staticmethod
     def find_executable() -> Optional[str]:
@@ -118,7 +124,10 @@ class OllamaManager:
                       keep_alive: Optional[Union[int, str]] = None) -> bool:
         """Has Ollama load the model into memory now: an empty prompt only loads it. Uses the same context
         window as later calls ask for, since a different num_ctx would make Ollama load the model again.
-        keep_alive sets how long it stays loaded (-1 = until unloaded); None keeps Ollama's default."""
+        keep_alive sets how long it stays loaded (-1 = until unloaded); None keeps Ollama's default.
+        Through Brainito, which loads with its own context window setting (BRAINITO_NUM_CTX, default 8192)."""
+        if await self._via_brainito():
+            return await self.gateway.load(model, keep_alive=keep_alive, timeout=timeout)
         payload: dict = {"model": model, "prompt": ""}
         if num_ctx:
             payload["options"] = {"num_ctx": num_ctx}
@@ -134,6 +143,8 @@ class OllamaManager:
 
     async def unload(self, model: str) -> bool:
         """Frees the memory (VRAM and RAM) a loaded model holds; it loads again on next use."""
+        if await self._via_brainito():
+            return await self.gateway.unload(model)
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 res = await client.post(f"{self.base_url}/api/generate", json={"model": model, "keep_alive": 0})
@@ -152,7 +163,11 @@ class OllamaManager:
         return unloaded
 
     async def pull_model_stream(self, model: str) -> AsyncGenerator[Dict, None]:
-        """Streams download progress dictionaries from Ollama's /api/pull."""
+        """Streams download progress dictionaries from Ollama's /api/pull (through Brainito when it runs)."""
+        if await self._via_brainito():
+            async for progress in self.gateway.pull_stream(model):
+                yield progress
+            return
         url = f"{self.base_url}/api/pull"
         async with httpx.AsyncClient(timeout=None) as client:
             async with client.stream("POST", url, json={"model": model, "stream": True}) as response:
@@ -167,7 +182,9 @@ class OllamaManager:
                             continue
 
     async def delete_model(self, model: str) -> bool:
-        """Deletes an installed model from local storage."""
+        """Deletes an installed model from local storage (through Brainito when it runs)."""
+        if await self._via_brainito():
+            return await self.gateway.delete(model)
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 res = await client.request("DELETE", f"{self.base_url}/api/delete", json={"model": model})
