@@ -91,10 +91,12 @@ flowchart TD
     pol -->|local| loc["3. local model only (Ollama)"]
     pol -->|harness| har["4. prefer agent harnesses"]
     pol -->|api| api["5. remote API providers"]
-    pol -->|"auto (default)"| auto{"6. Does the goal need tools:<br/>files, build, test, edit?"}
-    auto -->|yes| har
-    auto -->|no| loc2["local model first,<br/>then other ready options"]
-    useh & usep & loc & har & api & loc2 --> fb{"Failed?"}
+    pol -->|"auto (default)"| auto{"6. local_first?<br/>(default: yes)"}
+    auto -->|yes| loc2["local model first,<br/>then harnesses, then APIs"]
+    auto -->|"no, and the goal<br/>needs tools"| har
+    useh & usep & loc & har & api & loc2 --> edits{"7. Asked to change files,<br/>but a model changed none?"}
+    edits -->|yes| next
+    edits -->|no| fb{"Failed?"}
     fb -->|"yes, and safe to retry"| next["try the next candidate"]
     fb -->|no| done["✅ answer streamed back to the app"]
 
@@ -103,12 +105,23 @@ flowchart TD
     classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
     classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
     class req input
-    class h,p,pol,auto,fb gate
+    class h,p,pol,auto,edits,fb gate
     class useh,usep,loc,har,api,loc2,next ours
     class done output
 ```
 
-**Step 6, does the goal need tools?** `core/routing.py` decides with rules (instant, offline, English and
+**Step 6, local first.** With `local_first: true` (the default) "auto" always tries the local Ollama model first,
+coding tasks included; ready agent harnesses come next, then remote APIs. Set `local_first: false` to send goals
+that need the workspace straight to agent harnesses, as before.
+
+**Step 7, no-change gate.** Small local models often *describe* an edit ("Changes made: ...") without calling
+`edit_file`. When the goal asks for files to change (`asks_for_changes` in `core/routing.py`) and a local or API
+model leaves the workspace unchanged (git snapshot before and after; outside git, the files its tools wrote), the
+dispatcher raises `NoChangesError`, sends a `NO_CHANGES` notice, and tries the next route. If no route is left, the
+task fails instead of reporting success. `scripts/harness-probe.py` runs one goal in a throwaway worktree and judges
+it the same way, by the diff and an optional check command.
+
+**Does the goal need tools?** `core/routing.py` decides with rules (instant, offline, English and
 Spanish): the goal names a file or path; points at the user's own work ("this code", "mis cambios"); gives a
 command about a specific thing of theirs ("install the dependencies", "ejecuta los tests"); asks why something of
 theirs is broken ("why is the build failing?"); or asks whether "this"/"it" compiles or runs. How-to questions
