@@ -15,6 +15,7 @@ from typing import Optional
 import click
 from . import __version__
 from .core.config import load_config
+from .core.message_chunker import chunk_limit, split_message
 from .core.single_instance import SingleInstanceGuard
 
 try:
@@ -525,10 +526,6 @@ def run(goal: str, policy: str, harness: Optional[str], provider: Optional[str],
 @click.option("--timeout", default=300.0, type=float, help="Turn execution timeout in seconds")
 def chat(policy: str, harness: Optional[str], provider: Optional[str], model: Optional[str], timeout: float):
     """Start an interactive terminal coworking session with Emiliano."""
-    from .core.dispatcher import ExecutionDispatcher
-
-    dispatcher = ExecutionDispatcher()
-
     # Silence internal diagnostic logs in interactive chat mode
     try:
         from loguru import logger
@@ -536,6 +533,10 @@ def chat(policy: str, harness: Optional[str], provider: Optional[str], model: Op
         logger.add(sys.stderr, level="WARNING")
     except ImportError:
         pass
+
+    from .core.dispatcher import ExecutionDispatcher
+
+    dispatcher = ExecutionDispatcher()
 
     # While the user types the first message: discover routes and have Ollama load the model (~25 s cold).
     # Not litellm: importing it here would hold the GIL for ~13 s and make typing lag.
@@ -924,50 +925,86 @@ def chat(policy: str, harness: Optional[str], provider: Optional[str], model: Op
             click.echo(result.output)
             continue
 
-        conversation_history.append({"role": "user", "content": user_input})
+        context_manager = dispatcher.context_manager
+        if active_model and active_model.startswith("ollama/"):
+            model_id = active_model
+        elif active_provider == "ollama" and active_model:
+            model_id = f"ollama/{active_model}"
+        else:
+            model_id = active_model or "default"
+        ingest_limit = chunk_limit(
+            context_manager.get_model_context_limit(model_id),
+            context_manager.reserve_tokens,
+            context_manager.safety_margin,
+        )
+        parts = split_message(user_input, context_manager.count_tokens, ingest_limit)
+        turn_policy = active_policy
+        if (len(parts) > 1 and active_policy in (None, "auto")
+                and not active_harness and not active_provider and not active_model):
+            turn_policy = "local"
+        if len(parts) > 1:
+            click.echo(click.style(
+                f"[Emiliano] Long message detected; ingesting {len(parts)} parts automatically.",
+                fg="cyan",
+            ))
+            if turn_policy == "local" and active_policy != "local":
+                click.echo(click.style("[Emiliano] Using the local model for ingestion.", dim=True))
 
-        def _chat_route(cap):
-            model_info = f" (model: {cap.selected_model})" if cap.selected_model else ""
-            if getattr(cap, "execution_type", None) and cap.execution_type.value == "agent_harness":
-                click.echo(click.style(f"[{cap.display_name}] ", fg="cyan", bold=True) + click.style("Inspecting workspace & analyzing files...\n", dim=True))
-            else:
-                click.echo(click.style(f"[{cap.display_name}{model_info}] ", fg="cyan", bold=True), nl=False)
+        for part_no, part in enumerate(parts or [user_input], 1):
+            goal = (
+                f"[Ingested part {part_no}/{len(parts)} of a long message]\n{part}"
+                if len(parts) > 1 else part
+            )
+            if len(parts) > 1:
+                click.echo(click.style(f"[Part {part_no}/{len(parts)}]", fg="cyan", bold=True))
+            conversation_history.append({"role": "user", "content": goal})
 
-        def _chat_chunk(chunk: str):
-            click.echo(chunk, nl=False)
+            def _chat_route(cap):
+                model_info = f" (model: {cap.selected_model})" if cap.selected_model else ""
+                if getattr(cap, "execution_type", None) and cap.execution_type.value == "agent_harness":
+                    click.echo(click.style(f"[{cap.display_name}] ", fg="cyan", bold=True) + click.style("Inspecting workspace & analyzing files...\n", dim=True))
+                else:
+                    click.echo(click.style(f"[{cap.display_name}{model_info}] ", fg="cyan", bold=True), nl=False)
 
-        def _chat_reasoning(chunk: str):
-            click.echo(click.style(chunk, dim=True, fg="bright_black"), nl=False)
+            def _chat_chunk(chunk: str):
+                click.echo(chunk, nl=False)
 
-        def _chat_notice(notice: dict):
-            click.echo(click.style(f"\n[Warning] {notice.get('message', '')}", fg="yellow"), err=True)
+            def _chat_reasoning(chunk: str):
+                click.echo(click.style(chunk, dim=True, fg="bright_black"), nl=False)
 
-        async def _execute_turn():
-            try:
-                cap, reply = await dispatcher.execute_task(
-                    goal=user_input,
-                    policy=active_policy,
-                    harness_override=active_harness,
-                    provider_override=active_provider,
-                    model_override=active_model,
-                    messages=conversation_history,
-                    on_chunk=_chat_chunk,
-                    on_reasoning=_chat_reasoning,
-                    on_route_selected=_chat_route,
-                    on_notice=_chat_notice,
-                    timeout=timeout,
-                )
-                click.echo()
-                conversation_history.append({"role": "assistant", "content": reply})
-            except (KeyboardInterrupt, asyncio.CancelledError):
-                click.echo(click.style("\n[Interrupted by user]", fg="yellow"))
-                conversation_history.pop()
-            except Exception as e:
-                click.echo(click.style(f"\n[Error] {e}", fg="red"))
-                conversation_history.pop()
+            def _chat_notice(notice: dict):
+                click.echo(click.style(f"\n[Warning] {notice.get('message', '')}", fg="yellow"), err=True)
 
-        asyncio.run(_execute_turn())
-        click.echo()
+            async def _execute_turn():
+                try:
+                    cap, reply = await dispatcher.execute_task(
+                        goal=goal,
+                        policy=turn_policy,
+                        harness_override=active_harness,
+                        provider_override=active_provider,
+                        model_override=active_model,
+                        messages=conversation_history,
+                        on_chunk=_chat_chunk,
+                        on_reasoning=_chat_reasoning,
+                        on_route_selected=_chat_route,
+                        on_notice=_chat_notice,
+                        timeout=timeout,
+                    )
+                    click.echo()
+                    conversation_history.append({"role": "assistant", "content": reply})
+                    return True
+                except (KeyboardInterrupt, asyncio.CancelledError):
+                    click.echo(click.style("\n[Interrupted by user]", fg="yellow"))
+                    conversation_history.pop()
+                    return False
+                except Exception as e:
+                    click.echo(click.style(f"\n[Error] {e}", fg="red"))
+                    conversation_history.pop()
+                    return False
+
+            if not asyncio.run(_execute_turn()):
+                break
+            click.echo()
 
 
 # =====================================================================

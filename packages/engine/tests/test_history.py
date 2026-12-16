@@ -123,6 +123,53 @@ class TestChatSocket(HistoryTestCase):
         self.assertEqual(done["chat"]["title"], "hi")
         self.assertEqual([m["role"] for m in self.store.get_chat(chat["id"])["messages"]], ["user", "assistant"])
 
+    def test_long_message_is_ingested_as_consecutive_parts(self):
+        chat = self.client.post("/api/chats", json={}).json()
+        parts = ["[Ingested part 1/2 of a long message]\nfirst", "[Ingested part 2/2 of a long message]\nsecond"]
+        seen_messages = []
+        seen_policies = []
+
+        async def fake_execute_task(**kwargs):
+            seen_messages.append(list(kwargs["messages"]))
+            seen_policies.append(kwargs.get("policy"))
+            kwargs["on_route_selected"](OLLAMA)
+            kwargs["on_chunk"]("ok")
+            return OLLAMA, "ok"
+
+        with patch("emiliano.history.api._chat_chunks", return_value=parts), \
+                patch.object(get_dispatcher(), "execute_task", side_effect=fake_execute_task):
+            with self.client.websocket_connect(WS_URL) as ws:
+                ws.send_json({"type": "send", "chat_id": chat["id"], "content": "very long", "mode": "auto"})
+                events = []
+                while sum(event["type"] == "done" for event in events) < 2:
+                    events.append(ws.receive_json())
+
+        self.assertEqual([e["type"] for e in events if e["type"] == "user_message"], ["user_message"] * 2)
+        self.assertEqual([e["type"] for e in events if e["type"] == "done"], ["done", "done"])
+        self.assertEqual(seen_messages[0][-1]["content"], parts[0])
+        self.assertEqual([m["content"] for m in seen_messages[1] if m["role"] == "user"], parts)
+        self.assertEqual(seen_policies, ["local", "local"])
+
+    def test_chunked_message_keeps_explicit_harness(self):
+        chat = self.client.post("/api/chats", json={}).json()
+        parts = ["[Ingested part 1/2 of a long message]\nfirst", "[Ingested part 2/2 of a long message]\nsecond"]
+        seen = []
+
+        async def fake_execute_task(**kwargs):
+            seen.append((kwargs.get("policy"), kwargs.get("harness_override")))
+            kwargs["on_route_selected"](OLLAMA)
+            return OLLAMA, "ok"
+
+        with patch("emiliano.history.api._chat_chunks", return_value=parts), \
+                patch.object(get_dispatcher(), "execute_task", side_effect=fake_execute_task):
+            with self.client.websocket_connect(WS_URL) as ws:
+                ws.send_json({"type": "send", "chat_id": chat["id"], "content": "very long", "mode": "claude_code"})
+                events = []
+                while sum(event["type"] == "done" for event in events) < 2:
+                    events.append(ws.receive_json())
+
+        self.assertEqual(seen, [(None, "claude"), (None, "claude")])
+
     def test_follow_up_includes_conversation_history(self):
         chat = self.client.post("/api/chats", json={}).json()
         self.store.add_message(chat["id"], "user", "my name is Ana")

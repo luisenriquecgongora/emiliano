@@ -42,6 +42,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from ..server.security import is_origin_allowed
+from ..core.message_chunker import chunk_limit, labeled_chunks
 from .store import HistoryStore
 
 router = APIRouter(prefix="/api")
@@ -720,6 +721,22 @@ async def clear_chat_messages(request: Request, chat_id: str):
 PERMISSION_TIMEOUT_S = 120.0
 
 
+def _chat_chunks(content: str, dispatcher, provider: Optional[str], model: Optional[str]) -> List[str]:
+    context_manager = dispatcher.context_manager
+    if model and model.startswith("ollama/"):
+        model_id = model
+    elif provider == "ollama" and model:
+        model_id = f"ollama/{model}"
+    else:
+        model_id = model or "default"
+    limit = chunk_limit(
+        context_manager.get_model_context_limit(model_id),
+        context_manager.reserve_tokens,
+        context_manager.safety_margin,
+    )
+    return labeled_chunks(content, context_manager.count_tokens, limit)
+
+
 @router.websocket("/chat")
 async def chat_socket(websocket: WebSocket):
     if not is_origin_allowed(websocket.headers.get("origin")):
@@ -771,9 +788,11 @@ async def chat_socket(websocket: WebSocket):
 
     async def respond(chat_id: str, content: str, mode: Optional[str],
                       provider: Optional[str] = None, model: Optional[str] = None,
-                      pet_id: Optional[str] = None) -> None:
+                      pet_id: Optional[str] = None, chunked: bool = False) -> None:
         # A model picked in the dock answers directly, whatever the mode says
         policy, harness = (None, None) if provider else resolve_mode(mode)
+        if chunked and policy in (None, "auto") and not harness and not provider:
+            policy = "local"
         answer = []
         reasoning_parts = []
         t0 = time.perf_counter()
@@ -1021,6 +1040,7 @@ async def chat_socket(websocket: WebSocket):
                 tool_calls=executed_tools,
             )
             emit({"type": "done", "message": saved, "chat": store.get_chat(chat_id), "metrics": metrics, "tool_calls": executed_tools})
+            return True
         except asyncio.CancelledError:
             t_done = time.perf_counter()
             total_duration_s = max(0.001, t_done - t0)
@@ -1034,9 +1054,21 @@ async def chat_socket(websocket: WebSocket):
             if answer:
                 store.add_message(chat_id, "assistant", "".join(answer) + "\n\n[stopped]", reasoning=full_reasoning, metrics=metrics)
             emit({"type": "cancelled", "metrics": metrics})
+            return False
         except Exception as e:
             logger.warning(f"[History] Reply failed: {e}")
             emit({"type": "error", "message": str(e), "code": "EXECUTION_ERROR"})
+            return False
+
+    async def respond_parts(chat_id: str, parts: List[str], mode: Optional[str],
+                            provider: Optional[str], model: Optional[str], pet_id: Optional[str]) -> None:
+        for part in parts:
+            if not chat_id:
+                break
+            user_message = store.add_message(chat_id, "user", part)
+            emit({"type": "user_message", "message": user_message})
+            if not await respond(chat_id, part, mode, provider, model, pet_id, chunked=len(parts) > 1):
+                break
 
     sending = asyncio.create_task(sender())
     try:
@@ -1098,19 +1130,18 @@ async def chat_socket(websocket: WebSocket):
                 })
                 continue
 
-            user_message = store.add_message(chat_id, "user", content) if chat_id else None
-            if user_message is None:
+            if not chat_id or store.get_chat(chat_id) is None:
                 emit({"type": "error", "message": "Chat not found", "code": "CHAT_NOT_FOUND"})
                 continue
-            emit({"type": "user_message", "message": user_message})
-            running = asyncio.create_task(respond(
-                chat_id,
-                content,
-                data.get("mode"),
-                data.get("provider") or None,
-                data.get("model") or None,
-                data.get("pet_id") or None,
-            ))
+            mode = data.get("mode")
+            provider = data.get("provider") or None
+            model = data.get("model") or None
+            pet_id = data.get("pet_id") or None
+            parts = _chat_chunks(content, websocket.app.state.get_dispatcher(), provider, model)
+            if len(parts) > 1:
+                emit({"type": "notice", "level": "info", "code": "MESSAGE_CHUNKED",
+                      "message": f"Long message split into {len(parts)} parts for ingestion."})
+            running = asyncio.create_task(respond_parts(chat_id, parts, mode, provider, model, pet_id))
     except WebSocketDisconnect:
         pass
     finally:
