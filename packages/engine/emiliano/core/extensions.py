@@ -19,6 +19,11 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from loguru import logger
 
 
+def _is_project_root(path: Path) -> bool:
+    markers = (".git", "pyproject.toml", "package.json", "Cargo.toml", "go.mod")
+    return any((path / marker).exists() for marker in markers)
+
+
 @dataclass
 class ExtensionManifest:
     name: str
@@ -34,36 +39,32 @@ class ExtensionManager:
 
     def __init__(self, search_paths: Optional[List[Union[str, Path]]] = None):
         self.search_paths: List[Path] = []
+        self._container_paths: set[Path] = set()
         if search_paths:
-            self.search_paths.extend([Path(p) for p in search_paths])
+            paths = [Path(p).resolve() for p in search_paths]
+            self.search_paths.extend(paths)
+            self._container_paths.update(paths)
         else:
-            # Default discovery paths: current directory, parents up to 3 levels, and extensions/
             cwd = Path.cwd().resolve()
             self.search_paths.extend([
                 cwd,
-                cwd.parent,
-                cwd.parent.parent,
                 cwd / "extensions",
                 cwd / "plugins",
-                cwd.parent / "extensions",
-                cwd.parent.parent / "extensions",
             ])
-            # Include repository roots relative to this file so extensions are discovered
-            # even when tests or evals change working directory to temporary folders
-            file_parents = list(Path(__file__).resolve().parents)
-            for p in file_parents[1:6]:
-                if p not in self.search_paths:
-                    self.search_paths.append(p)
-                    self.search_paths.append(p / "extensions")
-                    self.search_paths.append(p / "plugins")
+            self._container_paths.update([cwd / "extensions", cwd / "plugins"])
 
-            # Also check EMILIANO_WORKSPACE or EMILIANO_ROOT environment variables if set
+            if _is_project_root(cwd):
+                parent_paths = [cwd, cwd.parent, cwd.parent.parent]
+                self.search_paths.extend(parent_paths[1:])
+                self._container_paths.update(parent_paths)
+
             for env_key in ("EMILIANO_WORKSPACE", "EMILIANO_ROOT", "WORKSPACE_ROOT"):
                 env_val = os.environ.get(env_key)
                 if env_val and Path(env_val).exists():
                     val_path = Path(env_val).resolve()
                     if val_path not in self.search_paths:
                         self.search_paths.append(val_path)
+                    self._container_paths.add(val_path)
 
         self.extensions: Dict[str, ExtensionManifest] = {}
         self.discover()
@@ -75,17 +76,17 @@ class ExtensionManager:
             if not base_path.exists() or not base_path.is_dir():
                 continue
 
-            # Look for subdirectories like emiliano-cowork-* or any folder with extension.json
             candidates: List[Path] = []
             if (base_path / "extension.json").exists():
                 candidates.append(base_path)
 
-            try:
-                for entry in base_path.iterdir():
-                    if entry.is_dir() and (entry / "extension.json").exists():
-                        candidates.append(entry)
-            except Exception as e:
-                logger.debug(f"[Extensions] Could not scan {base_path}: {e}")
+            if base_path in self._container_paths:
+                try:
+                    for entry in base_path.iterdir():
+                        if entry.is_dir() and (entry / "extension.json").exists():
+                            candidates.append(entry)
+                except Exception as e:
+                    logger.debug(f"[Extensions] Could not scan {base_path}: {e}")
 
             for cand in candidates:
                 manifest_file = cand / "extension.json"
