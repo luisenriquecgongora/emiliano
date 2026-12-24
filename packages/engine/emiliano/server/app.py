@@ -1112,7 +1112,8 @@ async def launch_job_hunter():
     if tracker_html.exists():
         try:
             if os.name == "nt":
-                os.startfile(str(tracker_html))
+                # Through its backend, which refuses file:// pages
+                os.startfile(f"{STANDALONE_JOB_HUNTER_URL}/")
             return {"launched": True, "type": "browser", "path": str(tracker_html), "port": 8766}
         except Exception as e:
             logger.error(f"[Server] Failed to open tracker HTML: {e}")
