@@ -17,6 +17,8 @@ from typing import Any, Dict, Optional
 try:
     from fastapi import FastAPI, HTTPException, Request
     from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.middleware.trustedhost import TrustedHostMiddleware
+    from fastapi.responses import JSONResponse
     import uvicorn
     HAS_FASTAPI = True
 except ImportError:
@@ -28,6 +30,7 @@ except ImportError:
     import logging
     logger = logging.getLogger("emiliano.routines.daemon")
 
+from ..server.security import get_allowed_origins, is_origin_allowed
 from .models import (
     Routine,
     StagedActionStatus,
@@ -50,10 +53,21 @@ def create_daemon_app(scheduler: RoutineScheduler) -> Any:
         raise RuntimeError("FastAPI and uvicorn are required to run the routines daemon.")
 
     app = FastAPI(title="Emiliano Routines Daemon", version="0.1.0")
+
+    # Same rules as the main engine: a website must not be able to start routines or approve
+    # actions. Local programs and webhooks send no Origin header, so they still work.
+    @app.middleware("http")
+    async def reject_foreign_origins(request: Request, call_next):
+        if not is_origin_allowed(request.headers.get("origin")):
+            return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
+        return await call_next(request)
+
+    # Checking Host stops a website from pointing its own domain at 127.0.0.1.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=sorted(get_allowed_origins()),
+        allow_origin_regex=r"(chrome|moz)-extension://.*",
         allow_methods=["*"],
         allow_headers=["*"],
     )
