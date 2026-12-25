@@ -947,6 +947,17 @@ async def reveal_browser_extension(payload: Optional[Dict[str, Any]] = None):
 
 
 STANDALONE_JOB_HUNTER_URL = "http://127.0.0.1:8766"
+# The job hunter app is now called Eagle; the second name in each pair is the old one
+JOB_HUNTER_DIRS = ("eagle", "emiliano-job-hunter")
+JOB_HUNTER_EXES = ("eagle.exe", "emiliano-job-hunter.exe")
+
+
+def find_job_hunter(root_dir: Path) -> tuple[Path, Path]:
+    """Return the app's folder and executable, preferring the current names. Either may not exist."""
+    dirs = [root_dir / name for name in JOB_HUNTER_DIRS]
+    jh_dir = next((d for d in dirs if (d / "server.py").exists()), dirs[0])
+    exes = [jh_dir / "src-tauri" / "target" / "release" / name for name in JOB_HUNTER_EXES]
+    return jh_dir, next((e for e in exes if e.exists()), exes[0])
 
 
 @app.get("/api/job-hunter/status")
@@ -956,7 +967,7 @@ async def get_job_hunter_status():
     self-contained Job Hunter standalone software (port 8766).
     """
     root_dir = Path(__file__).resolve().parents[5]
-    exe_path = root_dir / "emiliano-job-hunter" / "src-tauri" / "target" / "release" / "emiliano-job-hunter.exe"
+    _, exe_path = find_job_hunter(root_dir)
     is_installed = exe_path.exists()
 
     backend_online = False
@@ -973,8 +984,8 @@ async def get_job_hunter_status():
     is_running = False
     if os.name == "nt":
         try:
-            out = subprocess.check_output('tasklist /fi "imagename eq emiliano-job-hunter.exe"', shell=True, text=True)
-            is_running = "emiliano-job-hunter.exe" in out.lower()
+            out = subprocess.check_output(f'tasklist /fi "imagename eq {exe_path.name}"', shell=True, text=True)
+            is_running = exe_path.name in out.lower()
         except Exception:
             pass
 
@@ -1071,8 +1082,7 @@ async def launch_job_hunter():
     standalone desktop application are launched and focused.
     """
     root_dir = Path(__file__).resolve().parents[5]
-    jh_dir = root_dir / "emiliano-job-hunter"
-    exe_path = jh_dir / "src-tauri" / "target" / "release" / "emiliano-job-hunter.exe"
+    jh_dir, exe_path = find_job_hunter(root_dir)
 
     # 1. Ensure standalone Python backend (8766) is running
     backend_running = False
